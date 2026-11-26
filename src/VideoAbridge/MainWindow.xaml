@@ -14,6 +14,31 @@
         Icon="pack://application:,,,/Assets/VideoAbridge.ico">
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+        <ControlTemplate x:Key="PlayPauseOverlayTemplate" TargetType="Button">
+            <Grid>
+                <Ellipse Fill="#99000000" Stroke="#66FFFFFF" StrokeThickness="1"/>
+                <Viewbox Width="28" Height="28"
+                         HorizontalAlignment="Center"
+                         VerticalAlignment="Center">
+                    <Grid Width="24" Height="24">
+                        <Path x:Name="PlayIcon"
+                              Fill="White"
+                              Data="M 6,3 L 6,21 L 20,12 Z"
+                              Visibility="Visible"/>
+                        <Canvas x:Name="PauseIcon" Visibility="Collapsed">
+                            <Rectangle Canvas.Left="5" Canvas.Top="3" Width="5" Height="18" Fill="White" RadiusX="1" RadiusY="1"/>
+                            <Rectangle Canvas.Left="14" Canvas.Top="3" Width="5" Height="18" Fill="White" RadiusX="1" RadiusY="1"/>
+                        </Canvas>
+                    </Grid>
+                </Viewbox>
+            </Grid>
+            <ControlTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsPlaying}" Value="True">
+                    <Setter TargetName="PlayIcon" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="PauseIcon" Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
         <SolidColorBrush x:Key="ToolbarBtnDisabledBg" Color="#55555A"/>
         <SolidColorBrush x:Key="ToolbarBtnDisabledFg" Color="#9A9A9E"/>
         <Style x:Key="ToolbarButtonBase" TargetType="Button">
@@ -597,70 +622,59 @@
             </Border>
 
             <Border Grid.Row="0" Grid.Column="1" Background="Black" CornerRadius="2" ClipToBounds="True">
-                <!-- Overlay lives inside VideoView Content so it sits above the Win32 video surface. -->
-                <vlc:VideoView x:Name="VideoView">
-                    <Grid x:Name="PreviewHost"
-                          Background="#01000000"
-                          MouseEnter="PreviewHost_MouseEnter"
-                          MouseLeave="PreviewHost_MouseLeave"
-                          MouseMove="PreviewHost_MouseMove">
-                        <!-- Preview: dual bitmap layers (covers HWND). Edit: opacities stay 0 so HWND shows. -->
-                        <Rectangle Fill="Black"
-                                   Opacity="{Binding PreviewBackdropOpacity}"
-                                   IsHitTestVisible="False"/>
-                        <Image Source="{Binding PreviewLayerAFrame}"
-                               Stretch="Uniform"
-                               Opacity="{Binding PreviewLayerAOpacity}"
-                               IsHitTestVisible="False"/>
-                        <Image Source="{Binding PreviewLayerBFrame}"
-                               Stretch="Uniform"
-                               Opacity="{Binding PreviewLayerBOpacity}"
-                               IsHitTestVisible="False"/>
-                        <Rectangle Fill="Black"
-                                   Opacity="{Binding PreviewBlackoutOpacity}"
-                                   IsHitTestVisible="False"/>
-                        <Button x:Name="PlayPauseOverlayButton"
-                                Width="72" Height="72"
-                                HorizontalAlignment="Center"
-                                VerticalAlignment="Center"
-                                Opacity="0"
-                                IsHitTestVisible="False"
-                                Cursor="Hand"
-                                Command="{Binding PlayPauseCommand}"
-                                ToolTip="Play / Pause (Space)"
-                                Background="Transparent"
-                                BorderThickness="0"
-                                Focusable="False">
-                            <Button.Template>
-                                <ControlTemplate TargetType="Button">
-                                    <Grid>
-                                        <Ellipse Fill="#99000000" Stroke="#66FFFFFF" StrokeThickness="1"/>
-                                        <Viewbox Width="28" Height="28"
-                                                 HorizontalAlignment="Center"
-                                                 VerticalAlignment="Center">
-                                            <Grid Width="24" Height="24">
-                                                <Path x:Name="PlayIcon"
-                                                      Fill="White"
-                                                      Data="M 6,3 L 6,21 L 20,12 Z"
-                                                      Visibility="Visible"/>
-                                                <Canvas x:Name="PauseIcon" Visibility="Collapsed">
-                                                    <Rectangle Canvas.Left="5" Canvas.Top="3" Width="5" Height="18" Fill="White" RadiusX="1" RadiusY="1"/>
-                                                    <Rectangle Canvas.Left="14" Canvas.Top="3" Width="5" Height="18" Fill="White" RadiusX="1" RadiusY="1"/>
-                                                </Canvas>
-                                            </Grid>
-                                        </Viewbox>
-                                    </Grid>
-                                    <ControlTemplate.Triggers>
-                                        <DataTrigger Binding="{Binding IsPlaying}" Value="True">
-                                            <Setter TargetName="PlayIcon" Property="Visibility" Value="Collapsed"/>
-                                            <Setter TargetName="PauseIcon" Property="Visibility" Value="Visible"/>
-                                        </DataTrigger>
-                                    </ControlTemplate.Triggers>
-                                </ControlTemplate>
-                            </Button.Template>
-                        </Button>
-                    </Grid>
-                </vlc:VideoView>
+                <!-- Dual HWND: source or pre-exported XF clip; Visibility toggles at XF boundaries (no opacity blend). -->
+                <Grid>
+                    <vlc:VideoView x:Name="VideoView"
+                                   Visibility="{Binding ShowPreviewSourceLayer, Converter={StaticResource BoolToVis}}">
+                        <Grid x:Name="PreviewHost"
+                              Background="#01000000"
+                              MouseEnter="PreviewHost_MouseEnter"
+                              MouseLeave="PreviewHost_MouseLeave"
+                              MouseMove="PreviewHost_MouseMove">
+                            <Rectangle Fill="Black"
+                                       Opacity="{Binding PreviewBlackoutOpacity}"
+                                       IsHitTestVisible="False"/>
+                            <Button x:Name="PlayPauseOverlayButton"
+                                    Width="72" Height="72"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Opacity="0"
+                                    IsHitTestVisible="False"
+                                    Cursor="Hand"
+                                    Command="{Binding PlayPauseCommand}"
+                                    ToolTip="Play / Pause (Space)"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Focusable="False"
+                                    Template="{StaticResource PlayPauseOverlayTemplate}"/>
+                        </Grid>
+                    </vlc:VideoView>
+
+                    <vlc:VideoView x:Name="XfVideoView"
+                                   Visibility="{Binding ShowPreviewXfLayer, Converter={StaticResource BoolToVis}}">
+                        <Grid Background="#01000000"
+                              MouseEnter="PreviewHost_MouseEnter"
+                              MouseLeave="PreviewHost_MouseLeave"
+                              MouseMove="PreviewHost_MouseMove">
+                            <Rectangle Fill="Black"
+                                       Opacity="{Binding PreviewBlackoutOpacity}"
+                                       IsHitTestVisible="False"/>
+                            <Button x:Name="PlayPauseOverlayButtonXf"
+                                    Width="72" Height="72"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Opacity="0"
+                                    IsHitTestVisible="False"
+                                    Cursor="Hand"
+                                    Command="{Binding PlayPauseCommand}"
+                                    ToolTip="Play / Pause (Space)"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Focusable="False"
+                                    Template="{StaticResource PlayPauseOverlayTemplate}"/>
+                        </Grid>
+                    </vlc:VideoView>
+                </Grid>
             </Border>
 
             <Border Grid.Row="0" Grid.Column="2" Background="#333337" Margin="8,0,0,0" Padding="12">

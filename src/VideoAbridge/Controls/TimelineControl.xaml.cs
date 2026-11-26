@@ -106,8 +106,6 @@ public partial class TimelineControl : UserControl
     private MarkerId? _sectionFocusLeft;
     private MarkerId? _sectionFocusRight;
     private readonly DispatcherTimer _thumbRedrawTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
-    private readonly List<(AbridgedOverlay Overlay, double Left, double Right)> _previewHitRegions = [];
-
     public TimelineControl()
     {
         InitializeComponent();
@@ -650,7 +648,6 @@ public partial class TimelineControl : UserControl
     {
         RootCanvas.Children.Clear();
         _playheadLine = null;
-        _previewHitRegions.Clear();
 
         if (IsPreviewMode)
         {
@@ -695,7 +692,6 @@ public partial class TimelineControl : UserControl
         foreach (var overlay in layout.Overlays)
         {
             var (left, right) = OverlayPixelBounds(overlay, pps, trackWidth);
-            _previewHitRegions.Add((overlay, left, right));
 
             var selectedInterior = overlay.Value is InteriorOverlay interior
                 && SelectedDeletedRunId is { } sel
@@ -709,16 +705,12 @@ public partial class TimelineControl : UserControl
                 Fill = OverlayBrush(overlay),
                 Stroke = selectedInterior ? Brushes.Gold : Brushes.Transparent,
                 StrokeThickness = selectedInterior ? 2 : 0,
-                Cursor = Cursors.Hand,
+                // Preview: overlays are not click-selectable (playhead-over drives selection).
+                IsHitTestVisible = false,
                 Tag = overlay
             };
             Canvas.SetLeft(rect, left);
             Canvas.SetTop(rect, trackTop);
-            rect.MouseLeftButtonDown += (_, e) =>
-            {
-                HandleOverlayClick(overlay);
-                e.Handled = true;
-            };
             RootCanvas.Children.Add(rect);
         }
 
@@ -749,9 +741,6 @@ public partial class TimelineControl : UserControl
             Canvas.SetTop(label, trackTop + trackHeight + 4);
             RootCanvas.Children.Add(label);
         }
-
-        // Topmost hit order: later overlays win; reverse list so cuts/xf drawn later are tested first.
-        _previewHitRegions.Reverse();
 
         _playheadLine = new Line
         {
@@ -1422,19 +1411,8 @@ public partial class TimelineControl : UserControl
         var pps = Math.Max(MinPixelsPerSecond, PixelsPerSecond);
         var pos = e.GetPosition(RootCanvas);
 
-        if (IsPreviewMode)
-        {
-            foreach (var (overlay, left, right) in _previewHitRegions)
-            {
-                if (pos.X >= left && pos.X <= right)
-                {
-                    HandleOverlayClick(overlay);
-                    e.Handled = true;
-                    return;
-                }
-            }
-        }
-
+        // Preview overlays are not click-selectable; clicks always seek (selection follows
+        // the stopped playhead in the view-model).
         var time = TimeSpan.FromSeconds(Math.Clamp(pos.X / pps, 0, duration.TotalSeconds));
         SeekRequested?.Invoke(this, new TimeSpanEventArgs(time));
     }

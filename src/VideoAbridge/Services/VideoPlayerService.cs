@@ -56,6 +56,30 @@ internal sealed class VideoPlayerService : IDisposable
         MediaPlayer.SetPause(true);
     }
 
+    /// <summary>
+    /// Pause decode without treating it as a user pause (Preview can park the HWND during an XF
+    /// while <see cref="Play"/> still resumes cleanly afterward).
+    /// </summary>
+    public void Suspend()
+    {
+        try
+        {
+            MediaPlayer.SetPause(true);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ignore during teardown.
+        }
+        catch (InvalidOperationException)
+        {
+            // Ignore during teardown.
+        }
+        catch (COMException)
+        {
+            // Ignore during teardown.
+        }
+    }
+
     public void Stop() => MediaPlayer.Stop();
 
     public void SetVolume(int volume0To100)
@@ -101,6 +125,16 @@ internal sealed class VideoPlayerService : IDisposable
                 // Ignore seek failures from disposed/replaced media.
             }
         });
+    }
+
+    /// <summary>Seek then Play or Pause (Preview XF clip park / scrub / free-run).</summary>
+    public void SeekPlaying(TimeSpan time, bool play)
+    {
+        Seek(time);
+        if (play)
+            Play();
+        else
+            Pause();
     }
 
     /// <summary>True when media is actively playing (not the paused first-frame preview).</summary>

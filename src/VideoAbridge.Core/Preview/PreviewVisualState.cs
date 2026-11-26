@@ -172,6 +172,64 @@ public readonly record struct PreviewVisualState(
             PreviewComplete: false);
     }
 
+    /// <summary>
+    /// When primary is in the solo region approaching an outgoing crossfade, returns the
+    /// incoming clip start so a secondary player can be warmed before the dissolve.
+    /// </summary>
+    public static bool TryGetCrossfadePrefetch(
+        ExportPlan plan,
+        TimeSpan primarySourceTime,
+        TimeSpan leadIn,
+        out TimeSpan incomingStart,
+        out TimeSpan secondsUntilCrossfade)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        incomingStart = default;
+        secondsUntilCrossfade = default;
+
+        var clips = plan.Clips;
+        if (clips.Count < 2 || leadIn <= TimeSpan.Zero)
+            return false;
+
+        var t = primarySourceTime.TotalSeconds;
+        var lead = leadIn.TotalSeconds;
+        const double eps = FrameEpsilonSeconds;
+
+        for (var i = 0; i < clips.Count - 1; i++)
+        {
+            var join = i < plan.JoinsBetweenClips.Count ? plan.JoinsBetweenClips[i] : null;
+            if (join is not { Mode: TransitionMode.Crossfade } || join.Crossfade <= TimeSpan.Zero)
+                continue;
+
+            var outgoingXf = join.Crossfade.TotalSeconds;
+            var incomingXf = i > 0
+                && plan.JoinsBetweenClips[i - 1].Mode == TransitionMode.Crossfade
+                && plan.JoinsBetweenClips[i - 1].Crossfade > TimeSpan.Zero
+                    ? plan.JoinsBetweenClips[i - 1].Crossfade.TotalSeconds
+                    : 0;
+
+            var clip = clips[i];
+            var soloStart = clip.Start.TotalSeconds + incomingXf;
+            var soloEnd = clip.End.TotalSeconds - outgoingXf;
+            if (soloEnd < soloStart)
+                soloEnd = soloStart;
+
+            // Only the clip whose solo region contains t can prefetch its outgoing XF.
+            if (t < soloStart - eps || t >= soloEnd - eps)
+                continue;
+
+            var until = soloEnd - t;
+            if (until > lead + eps)
+                return false;
+
+            incomingStart = clips[i + 1].Start;
+            secondsUntilCrossfade = TimeSpan.FromSeconds(Math.Max(0, until));
+            return true;
+        }
+
+        return false;
+    }
+
     /// <summary>Fade-to/from-black opacity (0 = fully audible, 1 = silent) at abridged time.</summary>
     public static double BlackoutOpacityFor(ExportPlan plan, TimeSpan abridged, TimeSpan total)
     {

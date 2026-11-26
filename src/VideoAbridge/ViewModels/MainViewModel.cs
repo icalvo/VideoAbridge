@@ -26,12 +26,14 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly SceneDetector _sceneDetector = new();
     private readonly ThumbnailExtractor _thumbnails = new();
     private readonly VideoExporter _exporter = new();
+    private readonly XfPreviewCache _xfPreviewCache;
     private readonly AudioPeakExtractor _audioPeaks = new();
     private readonly AudioPeakCacheService _audioPeakCache = CreateAudioPeakCache();
     private readonly MarkerCacheService _markerCache = CreateMarkerCache();
     private readonly RecentFilesService _recentFiles = CreateRecentFiles();
     private readonly EditHistory _editHistory = new();
     private CancellationTokenSource? _exportCts;
+    private CancellationTokenSource? _xfCacheCts;
     private CancellationTokenSource? _sceneDetectCts;
     private CancellationTokenSource? _audioPeaksCts;
     private bool _disposed;
@@ -48,21 +50,30 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? _selectionPreviewCts;
     private TimeSpan _selectionPreviewLeftSeek;
     private TimeSpan _selectionPreviewRightSeek;
-    private FrameVideoPlayer? _previewLayerA;
-    private FrameVideoPlayer? _previewLayerB;
+    private readonly VideoPlayerService _xfPlayer = new();
+    private string? _xfClipLoadedPath;
+    private XfPreviewSegmentKey? _xfPreparedKey;
+    /// <summary>
+    /// Active dissolve: source HWND is parked (paused) on the post-XF frame; XF clip owns playback.
+    /// </summary>
+    private bool _xfSessionActive;
+    private XfPreviewSegmentKey _xfSessionKey;
+    private DateTime _xfSessionUtcStart;
+    private double _xfSessionProgress0;
+    private TimeSpan _xfSessionJumpTo;
+    private DispatcherTimer? _xfSessionTimer;
+    private string? _videoContentId;
     private ExportPlan? _previewPlan;
     private PreviewTimeMap? _previewMap;
     private AbridgedTimelineLayout? _abridgedLayout;
     private TimeSpan? _seekGateTarget;
     private DateTime _seekGateUntilUtc;
-    /// <summary>When true, layer A is the outgoing/active solo layer; B is incoming during XF.</summary>
-    private bool _outgoingIsLayerA = true;
-    private bool _compositorInCrossfade;
-    private TimeSpan _lastCompositorOutgoingSeek = TimeSpan.MinValue;
-    private DispatcherTimer? _previewClockTimer;
-    private DateTime _compositorPlayOriginUtc;
-    private TimeSpan _compositorPlayOriginAbridged;
+    private bool _inCrossfade;
+    private bool _deferEndCrossfade;
+    private TimeSpan? _crossfadeExitPin;
+    private int _crossfadeExitHoldTicks;
     private bool _committingVersionRename;
+    private const int CrossfadeExitHoldTicks = 3;
     private double _frameRate = 30;
     private PlayheadMoveMode _editMoveMode = PlayheadMoveMode.Marker;
 
@@ -84,12 +95,7 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _selectedMarkerLabel = "";
     private bool _syncingSidebarUi;
     [ObservableProperty] private bool _isPreviewMode;
-    [ObservableProperty] private double _previewBackdropOpacity;
     [ObservableProperty] private double _previewBlackoutOpacity;
-    [ObservableProperty] private double _previewLayerAOpacity;
-    [ObservableProperty] private ImageSource? _previewLayerAFrame;
-    [ObservableProperty] private double _previewLayerBOpacity;
-    [ObservableProperty] private ImageSource? _previewLayerBFrame;
     [ObservableProperty] private bool _hasSelectionPreview;
     [ObservableProperty] private ImageSource? _selectionPreviewLeftImage;
     [ObservableProperty] private ImageSource? _selectionPreviewRightImage;
@@ -98,6 +104,12 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
     public string PreviewModeToggleLabel => IsPreviewMode ? "Edit" : "Preview";
 
     public bool ShowEditChrome => !IsPreviewMode;
+
+    /// <summary>True while Preview should show the XF clip instead of the source HWND.</summary>
+    public bool ShowPreviewXfLayer => _xfSessionActive || _deferEndCrossfade;
+
+    /// <summary>True when the source HWND should be visible (Edit, or Preview outside an XF session).</summary>
+    public bool ShowPreviewSourceLayer => !ShowPreviewXfLayer;
 
     public string PlayheadMoveModeLabel => PlayheadMoveMode switch
     {
@@ -134,6 +146,9 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public VideoPlayerService Player => _player;
 
+    /// <summary>Secondary HWND player for pre-exported Preview XF clips.</summary>
+    public VideoPlayerService XfPlayer => _xfPlayer;
+
     public ObservableCollection<MarkerThumbViewModel> MarkerThumbs { get; } = [];
     public ObservableCollection<MarkerId> SelectedMarkerIds { get; } = [];
     public ObservableCollection<LongTaskItem> Tasks { get; } = [];
@@ -169,16 +184,11 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public MainViewModel()
     {
+        _xfPreviewCache = new XfPreviewCache(_exporter);
         _player.TimeChanged += (_, time) =>
         {
             // BeginInvoke (not Invoke): LibVLC callbacks + UI-thread Seek otherwise deadlock.
-            Application.Current?.Dispatcher.BeginInvoke(() =>
-            {
-                // Preview uses the dual-layer compositor clock; HWND time is Edit-only.
-                if (IsPreviewMode)
-                    return;
-                HandlePlayerTime(time);
-            });
+            Application.Current?.Dispatcher.BeginInvoke(() => HandlePlayerTime(time));
         };
         _player.EndReached += (_, _) =>
         {
@@ -194,6 +204,12 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
         RefreshStatusBar();
     }
 
+    private void NotifyXfLayerVisibility()
+    {
+        OnPropertyChanged(nameof(ShowPreviewXfLayer));
+        OnPropertyChanged(nameof(ShowPreviewSourceLayer));
+    }
+
     private void OnSelectedMarkerIdsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         NotifyTimelineActionCommands();
@@ -205,6 +221,7 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
     partial void OnAbridgedPlayheadChanged(TimeSpan value)
     {
         OnPropertyChanged(nameof(DisplayPlayhead));
+        SyncPreviewSelectionFromPlayhead();
         if (_restoringUiFromCache || _suppressViewCapture || !IsPreviewMode)
             return;
         CaptureActiveViewState();
@@ -315,7 +332,6 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(DisplayPlayhead));
         TogglePreviewModeCommand.NotifyCanExecuteChanged();
         SyncPlayheadMoveModeForPreview(enteringPreview: value);
-        SyncPreviewClockTimer();
         _ = RefreshSelectionPreviewAsync();
 
         if (_restoringUiFromCache)
@@ -325,6 +341,7 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
             else
                 ExitRealtimePreview();
             SyncFocusFromPlayhead();
+            SyncPreviewSelectionFromPlayhead();
             RefreshStatusBar();
             return;
         }
@@ -354,6 +371,7 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
         }, DispatcherPriority.Loaded);
 
         RefreshStatusBar();
+        SyncPreviewSelectionFromPlayhead();
     }
 
     partial void OnSelectedDeletedRunIdChanged(DeletedRunId? value)
@@ -451,7 +469,72 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
     partial void OnIsPlayingChanged(bool value)
     {
         NotifyTimelineActionCommands();
-        SyncPreviewClockTimer();
+        SyncPreviewSelectionFromPlayhead();
+    }
+
+    /// <summary>
+    /// Preview: cut/XF/fade UI follows the stopped playhead (not click selection).
+    /// </summary>
+    public event EventHandler<ExteriorOverlayKind>? PreviewEdgeFadeFocusRequested;
+
+    private ExteriorOverlayKind? _previewFocusedFade;
+
+    private void SyncPreviewSelectionFromPlayhead()
+    {
+        if (!IsPreviewMode || Timeline is null || _abridgedLayout is null)
+            return;
+
+        if (IsPlaying)
+        {
+            if (SelectedDeletedRunId is not null)
+                SelectedDeletedRunId = null;
+            _previewFocusedFade = null;
+            return;
+        }
+
+        var t = AbridgedPlayhead;
+        InteriorOverlay? interiorHit = null;
+        ExteriorOverlay? exteriorHit = null;
+        foreach (var overlay in _abridgedLayout.Overlays)
+        {
+            if (!overlay.Range.Contains(t))
+                continue;
+
+            if (overlay.Value is InteriorOverlay interior && !interior.DeletedRunId.IsEmpty)
+            {
+                interiorHit = interior;
+                break;
+            }
+
+            if (overlay.Value is ExteriorOverlay exterior)
+                exteriorHit = exterior;
+        }
+
+        if (interiorHit is { } join)
+        {
+            _previewFocusedFade = null;
+            if (SelectedDeletedRunId != join.DeletedRunId)
+            {
+                SelectedMarkerIds.Clear();
+                SelectedDeletedRunId = join.DeletedRunId;
+            }
+
+            return;
+        }
+
+        if (SelectedDeletedRunId is not null)
+            SelectedDeletedRunId = null;
+
+        if (exteriorHit is { } fade)
+        {
+            if (_previewFocusedFade == fade.Kind)
+                return;
+            _previewFocusedFade = fade.Kind;
+            PreviewEdgeFadeFocusRequested?.Invoke(this, fade.Kind);
+            return;
+        }
+
+        _previewFocusedFade = null;
     }
 
     /// <summary>Called by MainWindow when the timeline scrollbar moves.</summary>
@@ -843,18 +926,17 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 SeekAbridgedPlayhead(TimeSpan.Zero);
             }
-            else
+            else if (!Timeline.IsKeptTime(Playhead) && !_inCrossfade && !_deferEndCrossfade)
             {
+                // Synthetic XF playhead is not kept — re-park via abridged seek.
                 SeekAbridgedPlayhead(abridged);
             }
+        }
 
-            _compositorPlayOriginUtc = DateTime.UtcNow;
-            _compositorPlayOriginAbridged = AbridgedPlayhead;
+        if (IsPreviewMode && _xfSessionActive)
+        {
             IsPlaying = true;
-            SyncPreviewClockTimer();
-            ApplyCompositor(
-                PreviewSeekState.FromAbridged(_previewPlan, _previewMap, AbridgedPlayhead),
-                play: true);
+            ResumeXfSessionPlayback();
             return;
         }
 
@@ -1249,18 +1331,25 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void PausePlayback()
     {
-        _player.Pause();
-        TryLayerPause(_previewLayerA);
-        TryLayerPause(_previewLayerB);
+        if (_xfSessionActive)
+        {
+            FreezeXfSessionForPause();
+        }
+        else
+        {
+            // Do not Pause the prefetched XF decoder outside a session — that races soft-decode
+            // and spams libavcodec "get_buffer() failed" on the console.
+            _player.Pause();
+        }
+
         IsPlaying = false;
-        SyncPreviewClockTimer();
     }
 
-    private static void TryLayerPause(FrameVideoPlayer? layer)
+    private static void TryPlayerPause(VideoPlayerService? player)
     {
         try
         {
-            layer?.Pause();
+            player?.Pause();
         }
         catch (ObjectDisposedException)
         {
@@ -1276,11 +1365,11 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    private static void TryLayerPlay(FrameVideoPlayer? layer)
+    private static void TryPlayerPlay(VideoPlayerService? player)
     {
         try
         {
-            layer?.Play();
+            player?.Play();
         }
         catch (ObjectDisposedException)
         {
@@ -1663,6 +1752,7 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private static TimeSpan AbsDiff(TimeSpan a, TimeSpan b) => a > b ? a - b : b - a;
 
+
     [RelayCommand]
     private void SelectDeletedRun(DeletedRunId runId)
     {
@@ -1956,7 +2046,6 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (IsPreviewMode && _previewMap is not null)
         {
-            // Preview transport is abridged-clock; map kept source times into the compositor.
             if (Timeline is not null)
                 time = Timeline.SnapToNearestKept(time);
             SeekAbridgedPlayhead(_previewMap.ToAbridged(time));
@@ -1965,6 +2054,7 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
 
         Playhead = time;
         SyncAbridgedPlayheadFromSource(time);
+        EndCrossfadeVisuals();
         GateSeek(time);
         _player.Seek(time);
     }
@@ -1983,13 +2073,7 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
         var seek = PreviewSeekState.FromAbridged(_previewPlan, _previewMap, abridged);
         AbridgedPlayhead = seek.AbridgedTime;
         Playhead = seek.PlayheadSourceTime;
-        if (IsPlaying)
-        {
-            _compositorPlayOriginUtc = DateTime.UtcNow;
-            _compositorPlayOriginAbridged = seek.AbridgedTime;
-        }
-
-        ApplyCompositor(seek, play: IsPlaying);
+        ApplyPreviewSeekVisuals(seek);
     }
 
     private void SyncAbridgedPlayheadFromSource(TimeSpan sourceTime)
@@ -1999,10 +2083,446 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
         AbridgedPlayhead = _previewMap.ToAbridged(sourceTime);
     }
 
-    /// <summary>Edit-mode HWND playhead only. Preview is driven by <see cref="OnPreviewClockTick"/>.</summary>
     private void HandlePlayerTime(TimeSpan time)
     {
-        Playhead = time;
+        if (Timeline is null || !IsPreviewMode || _previewPlan is null || _previewMap is null)
+        {
+            Playhead = time;
+            return;
+        }
+
+        var frameEps = TimeSpan.FromSeconds(PreviewVisualState.FrameEpsilonSeconds);
+
+        // XF session owns the abridged clock; source HWND is parked on the post-XF frame.
+        if (_xfSessionActive)
+        {
+            if (_seekGateTarget is { } xfGate && AbsDiff(time, xfGate) <= frameEps * 2)
+                _seekGateTarget = null;
+
+            return;
+        }
+
+        if (_seekGateTarget is { } gate)
+        {
+            if (AbsDiff(time, gate) <= frameEps * 2)
+            {
+                _seekGateTarget = null;
+            }
+            else if (DateTime.UtcNow < _seekGateUntilUtc)
+            {
+                Playhead = gate;
+                SyncAbridgedPlayheadFromSource(gate);
+                return;
+            }
+            else
+            {
+                GateSeek(gate);
+                Playhead = gate;
+                SyncAbridgedPlayheadFromSource(gate);
+                _player.Seek(gate);
+                return;
+            }
+        }
+
+        var state = PreviewVisualState.Evaluate(_previewPlan, _previewMap, time);
+        Playhead = state.PlayheadSourceTime;
+        SyncAbridgedPlayheadFromSource(state.PlayheadSourceTime);
+        PreviewBlackoutOpacity = state.BlackoutOpacity;
+
+        if (state.JumpPrimaryTo is { } jump)
+        {
+            if (_seekGateTarget is { } active && AbsDiff(active, jump) <= frameEps)
+            {
+                Playhead = active;
+                SyncAbridgedPlayheadFromSource(active);
+                return;
+            }
+
+            // Hard-cut / unprepared gap. XF exits use FinishXfSession instead.
+            if (_inCrossfade || _deferEndCrossfade)
+                BeginDeferredCrossfadeExit(jump);
+            else
+                EndCrossfadeVisuals();
+
+            GateSeek(jump);
+            Playhead = jump;
+            SyncAbridgedPlayheadFromSource(jump);
+            _player.Seek(jump);
+            ApplyVolumes(state.BlackoutOpacity, xfMix: 0);
+            if (state.PreviewComplete && IsPlaying)
+                PausePlayback();
+            return;
+        }
+
+        if (state.PreviewComplete)
+        {
+            EndCrossfadeVisuals();
+            ApplyVolumes(state.BlackoutOpacity, xfMix: 0);
+            if (IsPlaying)
+                PausePlayback();
+            return;
+        }
+
+        ApplyRealtimeCrossfadeBlend(state, time);
+    }
+
+    /// <summary>
+    /// Dual VideoView Preview: kept-run preloads the next XF clip; XF enter toggles Visibility
+    /// to the clip HWND (source parked); XF end toggles back and resumes source.
+    /// </summary>
+    private void ApplyRealtimeCrossfadeBlend(PreviewVisualState state, TimeSpan primaryTime)
+    {
+        if (state.InCrossfade)
+        {
+            _deferEndCrossfade = false;
+            _crossfadeExitPin = null;
+            _crossfadeExitHoldTicks = 0;
+            if (XfPreviewSegment.TryResolveAtPrimaryTime(
+                    _previewPlan!,
+                    primaryTime,
+                    out var key,
+                    out var progress01))
+            {
+                EnterXfSession(key, progress01, playClip: IsPlaying);
+            }
+
+            return;
+        }
+
+        PrepareXfClipForKeptRun(primaryTime);
+
+        if (_deferEndCrossfade)
+            TryFinishDeferredCrossfadeExit(primaryTime);
+        else
+            ApplyVolumes(state.BlackoutOpacity, xfMix: 0);
+    }
+
+    /// <summary>On kept-run: load the outgoing XF clip and park it at frame 0 (paused).</summary>
+    private void PrepareXfClipForKeptRun(TimeSpan primaryTime)
+    {
+        if (_xfSessionActive || _previewPlan is null || VideoPath is null)
+            return;
+        if (!TryEnsureVideoContentId())
+            return;
+
+        if (!XfPreviewSegment.TryGetOutgoingXfInSolo(
+                _previewPlan,
+                primaryTime,
+                out var key,
+                out _))
+        {
+            return;
+        }
+
+        // Once per upcoming XF — avoid re-loading the clip on every TimeChanged tick.
+        if (_xfPreparedKey is { } prepared && prepared.Equals(key) && _xfClipLoadedPath is not null)
+            return;
+
+        EnsureXfClipLoaded(key, seekTo: TimeSpan.Zero, play: false, reportErrors: false);
+    }
+
+    /// <summary>
+    /// Enter dissolve: park source on post-XF (paused), seek/play XF clip.
+    /// Scrub passes playClip=false and seeks the clip to <paramref name="progress01"/>.
+    /// </summary>
+    private void EnterXfSession(XfPreviewSegmentKey key, double progress01, bool playClip)
+    {
+        progress01 = Math.Clamp(progress01, 0, 1);
+        var jumpTo = XfPreviewSegment.PostXfSourceTime(key);
+        var position = TimeSpan.FromSeconds(progress01 * key.Crossfade.TotalSeconds);
+
+        if (_xfSessionActive && _xfSessionKey.Equals(key))
+        {
+            // Same dissolve: scrub updates clip position; play only starts the clip.
+            if (!playClip)
+            {
+                EnsureXfClipLoaded(key, position, play: false, reportErrors: true);
+                _xfSessionProgress0 = progress01;
+                _xfSessionUtcStart = DateTime.UtcNow;
+                UpdateXfSessionPlayhead(progress01);
+            }
+            else
+            {
+                ResumeXfSessionPlayback();
+            }
+
+            return;
+        }
+
+        if (_xfSessionActive)
+            EndXfSession(resumeSource: false);
+        if (!EnsureXfClipLoaded(key, position, play: playClip, reportErrors: true))
+            return;
+
+        _xfSessionActive = true;
+        _xfSessionKey = key;
+        _xfPreparedKey = key;
+        _xfSessionProgress0 = progress01;
+        _xfSessionUtcStart = DateTime.UtcNow;
+        _xfSessionJumpTo = jumpTo;
+        _inCrossfade = true;
+        _deferEndCrossfade = false;
+        NotifyXfLayerVisibility();
+
+        // Park source on the continuation frame now so XF end is Play-only.
+        _player.Suspend();
+        _player.SetVolume(0);
+        GateSeek(jumpTo);
+        _player.Seek(jumpTo);
+
+        UpdateXfSessionPlayhead(progress01);
+        ApplyXfSessionVolumes();
+
+        if (playClip)
+            StartXfSessionTimer();
+        else
+            StopXfSessionTimer();
+    }
+
+    private bool EnsureXfClipLoaded(
+        XfPreviewSegmentKey key,
+        TimeSpan seekTo,
+        bool play,
+        bool reportErrors)
+    {
+        if (!TryEnsureVideoContentId() || VideoPath is null)
+            return false;
+
+        var path = _xfPreviewCache.GetPath(_videoContentId!, key);
+        if (!File.Exists(path) || new FileInfo(path).Length <= 0)
+        {
+            QueueXfPreviewCacheRefresh();
+            if (reportErrors)
+                ReportError("Preview XF clip is not ready yet.");
+            return false;
+        }
+
+        try
+        {
+            var loadedNow = false;
+            if (!string.Equals(_xfClipLoadedPath, path, StringComparison.OrdinalIgnoreCase)
+                || _xfPreparedKey is not { } prepared
+                || !prepared.Equals(key))
+            {
+                _xfPlayer.Load(path);
+                _xfClipLoadedPath = path;
+                loadedNow = true;
+            }
+
+            _xfPreparedKey = key;
+            // Load already parks at t=0 paused — skip a redundant zero seek.
+            var skipSeek = loadedNow && !play && seekTo <= TimeSpan.FromMilliseconds(1);
+            if (!skipSeek)
+                _xfPlayer.SeekPlaying(seekTo, play);
+
+            return true;
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (reportErrors)
+                ReportError($"Preview XF clip failed: {ex.Message}");
+            return false;
+        }
+        catch (ArgumentException ex)
+        {
+            if (reportErrors)
+                ReportError($"Preview XF clip failed: {ex.Message}");
+            return false;
+        }
+        catch (IOException ex)
+        {
+            if (reportErrors)
+                ReportError($"Preview XF clip failed: {ex.Message}");
+            return false;
+        }
+        catch (COMException ex)
+        {
+            if (reportErrors)
+                ReportError($"Preview XF clip failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    private void StartXfSessionTimer()
+    {
+        _xfSessionTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+        _xfSessionTimer.Tick -= OnXfSessionTick;
+        _xfSessionTimer.Tick += OnXfSessionTick;
+        _xfSessionTimer.Start();
+    }
+
+    private void StopXfSessionTimer()
+    {
+        if (_xfSessionTimer is null)
+            return;
+        _xfSessionTimer.Stop();
+        _xfSessionTimer.Tick -= OnXfSessionTick;
+    }
+
+    private void OnXfSessionTick(object? sender, EventArgs e) => TickXfSession();
+
+    private void TickXfSession()
+    {
+        if (!_xfSessionActive || _previewMap is null || !IsPreviewMode)
+        {
+            EndXfSession(resumeSource: false);
+            return;
+        }
+
+        if (!IsPlaying)
+        {
+            FreezeXfSessionForPause();
+            return;
+        }
+
+        var xfSecs = _xfSessionKey.Crossfade.TotalSeconds;
+        var u = xfSecs > 1e-9
+            ? _xfSessionProgress0 + (DateTime.UtcNow - _xfSessionUtcStart).TotalSeconds / xfSecs
+            : 1;
+        u = Math.Clamp(u, 0, 1);
+        UpdateXfSessionPlayhead(u);
+
+        if (_seekGateTarget is { } gate)
+        {
+            if (_player.TryGetTime(out var primary)
+                && AbsDiff(primary, gate) <= TimeSpan.FromSeconds(PreviewVisualState.FrameEpsilonSeconds) * 2)
+            {
+                _seekGateTarget = null;
+            }
+            else if (DateTime.UtcNow >= _seekGateUntilUtc)
+            {
+                GateSeek(gate);
+                _player.Seek(gate);
+            }
+        }
+
+        if (u < 1)
+            return;
+
+        FinishXfSession();
+    }
+
+    private void UpdateXfSessionPlayhead(double progress01)
+    {
+        if (_previewMap is null)
+            return;
+
+        var gap = _xfSessionKey.IncomingStart - _xfSessionKey.OutgoingEnd;
+        var playhead = _xfSessionKey.OutgoingEnd
+            + TimeSpan.FromSeconds(progress01 * gap.TotalSeconds);
+        Playhead = playhead;
+        SyncAbridgedPlayheadFromSource(playhead);
+    }
+
+    private void ApplyXfSessionVolumes()
+    {
+        _player.SetVolume(0);
+        // XF clip carries dissolve audio while source is parked.
+        try
+        {
+            _xfPlayer.SetVolume(100);
+        }
+        catch (ObjectDisposedException)
+        {
+            // ignore
+        }
+        catch (InvalidOperationException)
+        {
+            // ignore
+        }
+        catch (COMException)
+        {
+            // ignore
+        }
+    }
+
+    private void ResumeXfSessionPlayback()
+    {
+        if (!_xfSessionActive)
+            return;
+
+        _xfSessionUtcStart = DateTime.UtcNow;
+        var position = TimeSpan.FromSeconds(_xfSessionProgress0 * _xfSessionKey.Crossfade.TotalSeconds);
+        EnsureXfClipLoaded(_xfSessionKey, position, play: true, reportErrors: true);
+        _player.Suspend();
+        ApplyXfSessionVolumes();
+        StartXfSessionTimer();
+    }
+
+    private void FreezeXfSessionForPause()
+    {
+        if (!_xfSessionActive)
+            return;
+
+        var xfSecs = _xfSessionKey.Crossfade.TotalSeconds;
+        var u = xfSecs > 1e-9
+            ? _xfSessionProgress0 + (DateTime.UtcNow - _xfSessionUtcStart).TotalSeconds / xfSecs
+            : 1;
+        u = Math.Clamp(u, 0, 1);
+        _xfSessionProgress0 = u;
+        _xfSessionUtcStart = DateTime.UtcNow;
+        StopXfSessionTimer();
+        UpdateXfSessionPlayhead(u);
+
+        var position = TimeSpan.FromSeconds(u * xfSecs);
+        EnsureXfClipLoaded(_xfSessionKey, position, play: false, reportErrors: false);
+        TryPlayerPause(_xfPlayer);
+        _player.Suspend();
+    }
+
+    /// <summary>XF end: clip already finished; source is parked — only Play.</summary>
+    private void FinishXfSession()
+    {
+        if (!_xfSessionActive)
+            return;
+
+        StopXfSessionTimer();
+        TryPlayerPause(_xfPlayer);
+        _inCrossfade = false;
+        _xfSessionActive = false;
+        NotifyXfLayerVisibility();
+
+        PreviewBlackoutOpacity = _previewPlan is not null && _previewMap is not null
+            ? PreviewVisualState.BlackoutOpacityFor(
+                _previewPlan,
+                _previewMap.ToAbridged(_xfSessionJumpTo),
+                _previewMap.AbridgedDuration)
+            : 0;
+
+        Playhead = _xfSessionJumpTo;
+        SyncAbridgedPlayheadFromSource(_xfSessionJumpTo);
+        ApplyVolumes(PreviewBlackoutOpacity, xfMix: 0);
+
+        if (IsPlaying)
+            _player.Play();
+    }
+
+    private void EndXfSession(bool resumeSource)
+    {
+        StopXfSessionTimer();
+        _xfSessionActive = false;
+        _inCrossfade = false;
+        TryPlayerPause(_xfPlayer);
+        try
+        {
+            _xfPlayer.SetVolume(0);
+        }
+        catch (ObjectDisposedException)
+        {
+            // ignore
+        }
+        catch (InvalidOperationException)
+        {
+            // ignore
+        }
+        catch (COMException)
+        {
+            // ignore
+        }
+
+        NotifyXfLayerVisibility();
+        if (resumeSource && IsPlaying)
+            _player.Play();
     }
 
     private void EnterRealtimePreview(bool restoreSavedView)
@@ -2016,12 +2536,10 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
         if (IsPlaying)
             PausePlayback();
 
-        // Keep HWND loaded (Edit return) but mute/cover it; Preview paints dual bitmaps.
         try
         {
             _player.Load(VideoPath);
-            _player.SetVolume(0);
-            _player.Pause();
+            _player.SetVolume(100);
         }
         catch (InvalidOperationException ex)
         {
@@ -2048,15 +2566,16 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        DisposePreviewLayers();
-        PreviewBackdropOpacity = 1;
-        EnsurePreviewLayers();
+        ResetXfClipPlayer();
+        TryEnsureVideoContentId();
         RefreshRealtimePreviewModel(seekToPlayhead: !restoreSavedView);
+        QueueXfPreviewCacheRefresh();
     }
 
     private void ExitRealtimePreview()
     {
-        DisposePreviewLayers();
+        EndCrossfadeVisuals();
+        ResetXfClipPlayer();
         _previewPlan = null;
         _previewMap = null;
         _abridgedLayout = null;
@@ -2064,17 +2583,8 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(PreviewExportPlan));
         OnPropertyChanged(nameof(PreviewTimeMap));
         _seekGateTarget = null;
-        _compositorInCrossfade = false;
-        _lastCompositorOutgoingSeek = TimeSpan.MinValue;
-        _outgoingIsLayerA = true;
-        PreviewBackdropOpacity = 0;
         PreviewBlackoutOpacity = 0;
-        PreviewLayerAOpacity = 0;
-        PreviewLayerBOpacity = 0;
-        PreviewLayerAFrame = null;
-        PreviewLayerBFrame = null;
         _player.SetVolume(100);
-        SyncPreviewClockTimer();
         RefreshStatusBar();
     }
 
@@ -2099,9 +2609,7 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(AbridgedLayout));
         OnPropertyChanged(nameof(PreviewExportPlan));
         OnPropertyChanged(nameof(PreviewTimeMap));
-        _compositorInCrossfade = false;
-        _lastCompositorOutgoingSeek = TimeSpan.MinValue;
-        _outgoingIsLayerA = true;
+        EndCrossfadeVisuals();
 
         if (seekToPlayhead)
         {
@@ -2114,213 +2622,310 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>
-    /// Dual bitmap compositor: outgoing at (1−u), incoming at u. No visible layer ever seeks
-    /// across a deleted gap — hard cuts swap to a pre-parked idle layer; XF ends by fading.
-    /// </summary>
-    private void ApplyCompositor(PreviewSeekState seek, bool play)
+    private void ApplyPreviewSeekVisuals(PreviewSeekState seek)
     {
-        EnsurePreviewLayers();
-        if (_previewLayerA is not { } layerA || _previewLayerB is not { } layerB)
-            return;
-
         PreviewBlackoutOpacity = seek.BlackoutOpacity;
-        var audible = Math.Clamp(1.0 - seek.BlackoutOpacity, 0, 1);
-
-        if (seek.InCrossfade)
+        if (seek.InCrossfade && _previewPlan is not null)
         {
-            var outgoing = _outgoingIsLayerA ? layerA : layerB;
-            var incoming = _outgoingIsLayerA ? layerB : layerA;
-            SeekLayer(outgoing, seek.PrimarySourceTime);
-            SeekLayer(incoming, seek.IncomingSourceTime);
-            SetLayerOpacity(isLayerA: _outgoingIsLayerA, 1.0 - seek.IncomingOpacity);
-            SetLayerOpacity(isLayerA: !_outgoingIsLayerA, seek.IncomingOpacity);
-            outgoing.SetVolume((int)Math.Round(100 * audible * (1.0 - seek.IncomingOpacity)));
-            incoming.SetVolume((int)Math.Round(100 * audible * seek.IncomingOpacity));
-            if (play)
+            _deferEndCrossfade = false;
+            _crossfadeExitPin = null;
+            _crossfadeExitHoldTicks = 0;
+            // Scrub/click into XF: seek clip to dissolve progress; park source on post-XF.
+            if (XfPreviewSegment.TryResolveAtPrimaryTime(
+                    _previewPlan,
+                    seek.PrimarySourceTime,
+                    out var key,
+                    out var progress01))
             {
-                TryLayerPlay(outgoing);
-                TryLayerPlay(incoming);
-            }
-            else
-            {
-                TryLayerPause(outgoing);
-                TryLayerPause(incoming);
+                EnterXfSession(key, progress01, playClip: IsPlaying);
             }
 
-            _compositorInCrossfade = true;
-            _lastCompositorOutgoingSeek = seek.PrimarySourceTime;
             return;
         }
 
-        // Solo (or hard cut): one visible layer at opacity 1.
-        if (_compositorInCrossfade)
-        {
-            // XF just ended — promote the incoming layer (already on the next clip) to active.
-            _outgoingIsLayerA = !_outgoingIsLayerA;
-            _compositorInCrossfade = false;
-        }
-        else if (_lastCompositorOutgoingSeek != TimeSpan.MinValue
-                 && AbsDiff(seek.PrimarySourceTime, _lastCompositorOutgoingSeek) > TimeSpan.FromSeconds(0.25))
-        {
-            // Hard cut / large teleport: park on the idle layer, then swap — never seek the
-            // visible surface across the deleted gap.
-            var wasOutgoingA = _outgoingIsLayerA;
-            var idle = wasOutgoingA ? layerB : layerA;
-            var oldOutgoing = wasOutgoingA ? layerA : layerB;
-            SeekLayer(idle, seek.PrimarySourceTime);
-            SetLayerOpacity(isLayerA: !wasOutgoingA, 1);
-            SetLayerOpacity(isLayerA: wasOutgoingA, 0);
-            TryLayerPause(oldOutgoing);
-            oldOutgoing.SetVolume(0);
-            idle.SetVolume((int)Math.Round(100 * audible));
-            _outgoingIsLayerA = !wasOutgoingA;
-            if (play)
-                TryLayerPlay(idle);
-            else
-                TryLayerPause(idle);
+        if (_xfSessionActive)
+            EndXfSession(resumeSource: false);
 
-            _lastCompositorOutgoingSeek = seek.PrimarySourceTime;
+        if (_deferEndCrossfade)
+        {
+            BeginDeferredCrossfadeExit(seek.PrimarySourceTime);
+            ApplyVolumes(seek.BlackoutOpacity, xfMix: 0);
             return;
         }
 
-        var active = _outgoingIsLayerA ? layerA : layerB;
-        var other = _outgoingIsLayerA ? layerB : layerA;
-        SeekLayer(active, seek.PrimarySourceTime);
-        SetLayerOpacity(isLayerA: _outgoingIsLayerA, 1);
-        SetLayerOpacity(isLayerA: !_outgoingIsLayerA, 0);
-        active.SetVolume((int)Math.Round(100 * audible));
-        other.SetVolume(0);
-        TryLayerPause(other);
-        if (play)
-            TryLayerPlay(active);
-        else
-            TryLayerPause(active);
-
-        _lastCompositorOutgoingSeek = seek.PrimarySourceTime;
+        // Kept-run scrub: seek source here; preload next XF clip.
+        GateSeek(seek.PrimarySourceTime);
+        _player.Seek(seek.PrimarySourceTime);
+        EndCrossfadeVisuals();
+        PrepareXfClipForKeptRun(seek.PrimarySourceTime);
+        ApplyVolumes(seek.BlackoutOpacity, xfMix: 0);
     }
 
-    private void SetLayerOpacity(bool isLayerA, double opacity)
+    private void BeginDeferredCrossfadeExit(TimeSpan pinPrimaryTo)
     {
-        opacity = Math.Clamp(opacity, 0, 1);
-        if (isLayerA)
-            PreviewLayerAOpacity = opacity;
-        else
-            PreviewLayerBOpacity = opacity;
+        _deferEndCrossfade = true;
+        _crossfadeExitPin = pinPrimaryTo;
+        _crossfadeExitHoldTicks = 0;
+        TryPlayerPause(_xfPlayer);
+        NotifyXfLayerVisibility();
     }
 
-    private static void SeekLayer(FrameVideoPlayer layer, TimeSpan sourceTime) =>
-        layer.Seek(sourceTime);
-
-    private void EnsurePreviewLayers()
+    private void TryFinishDeferredCrossfadeExit(TimeSpan primaryTime)
     {
-        if (VideoPath is null)
+        if (_crossfadeExitPin is not { } pin)
+        {
+            EndCrossfadeVisuals();
+            ApplyVolumes(PreviewBlackoutOpacity, xfMix: 0);
+            return;
+        }
+
+        var frameEps = TimeSpan.FromSeconds(PreviewVisualState.FrameEpsilonSeconds);
+        if (AbsDiff(primaryTime, pin) <= frameEps * 2)
+        {
+            _crossfadeExitHoldTicks++;
+            if (_crossfadeExitHoldTicks >= CrossfadeExitHoldTicks)
+            {
+                EndCrossfadeVisuals();
+                ApplyVolumes(PreviewBlackoutOpacity, xfMix: 0);
+            }
+
+            return;
+        }
+
+        _crossfadeExitHoldTicks = 0;
+    }
+
+    private void ResetXfClipPlayer()
+    {
+        StopXfSessionTimer();
+        _xfSessionActive = false;
+        TryPlayerPause(_xfPlayer);
+        try
+        {
+            _xfPlayer.SetVolume(0);
+        }
+        catch (ObjectDisposedException)
+        {
+            // ignore
+        }
+        catch (InvalidOperationException)
+        {
+            // ignore
+        }
+        catch (COMException)
+        {
+            // ignore
+        }
+
+        _xfClipLoadedPath = null;
+        _xfPreparedKey = null;
+    }
+
+    private void EndCrossfadeVisuals()
+    {
+        StopXfSessionTimer();
+        _xfSessionActive = false;
+        _inCrossfade = false;
+        _deferEndCrossfade = false;
+        _crossfadeExitPin = null;
+        _crossfadeExitHoldTicks = 0;
+        TryPlayerPause(_xfPlayer);
+        try
+        {
+            _xfPlayer.SetVolume(0);
+        }
+        catch (ObjectDisposedException)
+        {
+            // ignore
+        }
+        catch (InvalidOperationException)
+        {
+            // ignore
+        }
+        catch (COMException)
+        {
+            // ignore
+        }
+
+        NotifyXfLayerVisibility();
+    }
+
+    private void ApplyVolumes(double blackoutOpacity, double xfMix)
+    {
+        var audible = Math.Clamp(1.0 - blackoutOpacity, 0, 1);
+        var mix = Math.Clamp(xfMix, 0, 1);
+        var primary = (int)Math.Round(100 * audible * (1.0 - mix));
+        var xf = (int)Math.Round(100 * audible * mix);
+        _player.SetVolume(primary);
+        try
+        {
+            _xfPlayer.SetVolume(xf);
+        }
+        catch (ObjectDisposedException)
+        {
+            // ignore
+        }
+        catch (InvalidOperationException)
+        {
+            // ignore
+        }
+        catch (COMException)
+        {
+            // ignore
+        }
+    }
+
+    private bool TryEnsureVideoContentId()
+    {
+        if (_videoContentId is not null)
+            return true;
+        if (VideoPath is null || Timeline is null)
+            return false;
+
+        FileContentId.Compute(VideoPath, Timeline.Duration).Match(
+            hash => _videoContentId = hash,
+            _ => { });
+        return _videoContentId is not null;
+    }
+
+    private void QueueXfPreviewCacheRefresh()
+    {
+        if (VideoPath is null || Timeline is null)
+            return;
+        if (!TryEnsureVideoContentId())
             return;
 
+        CancelXfCacheWork();
+        var cts = new CancellationTokenSource();
+        _xfCacheCts = cts;
+        _ = EnsureAllXfSegmentsAsync(cts.Token);
+    }
+
+    private void CancelXfCacheWork()
+    {
+        if (_xfCacheCts is null)
+            return;
+        try
+        {
+            _xfCacheCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // ignore
+        }
+
+        try
+        {
+            _xfCacheCts.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+            // ignore
+        }
+
+        _xfCacheCts = null;
+    }
+
+    private async Task EnsureAllXfSegmentsAsync(CancellationToken cancellationToken)
+    {
+        if (VideoPath is null || _videoContentId is null)
+            return;
+
+        ExportPlan? plan = null;
+        Timeline?.TryBuildExportPlan().Match(value => plan = value, _ => { });
+        if (plan is null)
+            return;
+
+        var segments = XfPreviewSegment.FromExportPlan(plan);
+        if (segments.Length == 0)
+            return;
+
+        var videoPath = VideoPath;
+        var contentId = _videoContentId;
+        var missing = segments
+            .Where(s => !_xfPreviewCache.Exists(contentId, s.Key))
+            .ToArray();
+        if (missing.Length == 0)
+            return;
+
+        LongTaskItem? task = null;
         var dispatcher = Application.Current?.Dispatcher;
         if (dispatcher is null)
             return;
 
-        var path = VideoPath;
-        _previewLayerA ??= CreatePreviewLayer(dispatcher, path, onFrame: bmp => PreviewLayerAFrame = bmp, ReportError);
-        _previewLayerB ??= CreatePreviewLayer(dispatcher, path, onFrame: bmp => PreviewLayerBFrame = bmp, ReportError);
-        PreviewLayerAFrame ??= _previewLayerA.Bitmap;
-        PreviewLayerBFrame ??= _previewLayerB.Bitmap;
-    }
+        await dispatcher.InvokeAsync(() =>
+        {
+            task = CreateTask($"Preview XF ({missing.Length})", openPane: false);
+            task.CanCancel = true;
+            task.CancelCommand = new RelayCommand(CancelXfCacheWork);
+        }).Task.ConfigureAwait(false);
 
-    private static FrameVideoPlayer CreatePreviewLayer(
-        Dispatcher dispatcher,
-        string path,
-        Action<ImageSource?> onFrame,
-        Action<string> reportError)
-    {
-        var layer = new FrameVideoPlayer(dispatcher);
-        layer.FrameUpdated += (_, _) => onFrame(layer.Bitmap);
         try
         {
-            layer.Load(path);
-            layer.SetVolume(0);
+            for (var i = 0; i < missing.Length; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var (key, segmentPlan) = missing[i];
+                var index = i;
+                var progress = new Progress<double>(p =>
+                {
+                    if (task is null)
+                        return;
+                    task.Progress = (index + p) / missing.Length;
+                });
+                await _xfPreviewCache.EnsureAsync(
+                    videoPath,
+                    contentId,
+                    key,
+                    segmentPlan,
+                    progress,
+                    onLogLine: line => task?.AppendLog(line),
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            if (task is not null)
+            {
+                var completed = task;
+                await dispatcher.InvokeAsync(() =>
+                {
+                    completed.Progress = 1;
+                    completed.IsCompleted = true;
+                    completed.CanCancel = false;
+                    completed.DismissCommand = new RelayCommand(() => DismissTask(completed));
+                    NotifyTasksPaneChrome();
+                }).Task.ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (task is not null)
+            {
+                var cancelled = task;
+                await dispatcher.InvokeAsync(() => RemoveTask(cancelled)).Task.ConfigureAwait(false);
+            }
         }
         catch (InvalidOperationException ex)
         {
-            reportError($"Preview layer failed: {ex.Message}");
-        }
-        catch (ArgumentException ex)
-        {
-            reportError($"Preview layer failed: {ex.Message}");
+            var message = ex.Message;
+            var failed = task;
+            await dispatcher.InvokeAsync(() =>
+            {
+                if (failed is not null)
+                    RemoveTask(failed);
+                ReportError($"Preview XF encode failed: {message}");
+            }).Task.ConfigureAwait(false);
         }
         catch (IOException ex)
         {
-            reportError($"Preview layer failed: {ex.Message}");
+            var message = ex.Message;
+            var failed = task;
+            await dispatcher.InvokeAsync(() =>
+            {
+                if (failed is not null)
+                    RemoveTask(failed);
+                ReportError($"Preview XF encode failed: {message}");
+            }).Task.ConfigureAwait(false);
         }
-        catch (UnauthorizedAccessException ex)
-        {
-            reportError($"Preview layer failed: {ex.Message}");
-        }
-        catch (COMException ex)
-        {
-            reportError($"Preview layer failed: {ex.Message}");
-        }
-
-        return layer;
-    }
-
-    private void DisposePreviewLayers()
-    {
-        TryLayerPause(_previewLayerA);
-        TryLayerPause(_previewLayerB);
-        _previewLayerA?.Dispose();
-        _previewLayerB?.Dispose();
-        _previewLayerA = null;
-        _previewLayerB = null;
-    }
-
-    private void SyncPreviewClockTimer()
-    {
-        _previewClockTimer ??= CreatePreviewClockTimer();
-        var fps = _frameRate > 1e-6 ? _frameRate : 30;
-        var hz = Math.Clamp(fps, 24, 60);
-        _previewClockTimer.Interval = TimeSpan.FromSeconds(1.0 / hz);
-
-        var run = IsPreviewMode && IsPlaying;
-        if (run)
-            _previewClockTimer.Start();
-        else
-            _previewClockTimer.Stop();
-    }
-
-    private DispatcherTimer CreatePreviewClockTimer()
-    {
-        var timer = new DispatcherTimer(DispatcherPriority.Render)
-        {
-            Interval = TimeSpan.FromSeconds(1.0 / 30),
-        };
-        timer.Tick += OnPreviewClockTick;
-        return timer;
-    }
-
-    private void OnPreviewClockTick(object? sender, EventArgs e)
-    {
-        if (!IsPreviewMode || !IsPlaying || _previewPlan is null || _previewMap is null)
-            return;
-
-        var elapsed = DateTime.UtcNow - _compositorPlayOriginUtc;
-        var abridged = _compositorPlayOriginAbridged + elapsed;
-        if (abridged >= _previewMap.AbridgedDuration)
-        {
-            abridged = _previewMap.AbridgedDuration;
-            var end = PreviewSeekState.FromAbridged(_previewPlan, _previewMap, abridged);
-            AbridgedPlayhead = end.AbridgedTime;
-            Playhead = end.PlayheadSourceTime;
-            ApplyCompositor(end, play: false);
-            PausePlayback();
-            return;
-        }
-
-        var seek = PreviewSeekState.FromAbridged(_previewPlan, _previewMap, abridged);
-        AbridgedPlayhead = seek.AbridgedTime;
-        Playhead = seek.PlayheadSourceTime;
-        ApplyCompositor(seek, play: true);
     }
 
     private void GateSeek(TimeSpan target)
@@ -2340,6 +2945,7 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
                 NotifyTimelineActionCommands();
                 RefreshStatusBar();
                 PersistMarkerCache(force: true);
+                QueueXfPreviewCacheRefresh();
             },
             error => ReportError(error.Message));
 
@@ -2356,6 +2962,7 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
         NotifyTimelineActionCommands();
         RefreshStatusBar();
         PersistMarkerCache(force: true);
+        QueueXfPreviewCacheRefresh();
     }
 
     private void SetActiveTimeline(Timeline timeline)
@@ -2913,7 +3520,10 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         CancelSceneDetect();
         CancelAudioPeaks();
+        CancelXfCacheWork();
         AudioPeakEnvelope = null;
+        _videoContentId = null;
+        ResetXfClipPlayer();
         if (IsPreviewMode)
             IsPreviewMode = false;
 
@@ -2925,7 +3535,6 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
             var info = await _probe.ProbeAsync(fullPath).ConfigureAwait(true);
             duration = info.Duration;
             _frameRate = info.FrameRate > 1e-6 ? info.FrameRate : 30;
-            SyncPreviewClockTimer();
             VideoPath = fullPath;
             _player.Load(fullPath);
             IsPlaying = false;
@@ -3190,6 +3799,7 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
                 ? $"Abridged: {FormatTime(_previewMap?.AbridgedDuration ?? Timeline.GetAbridgedDuration())}"
                 : $"Abridged: {FormatTime(Timeline.GetAbridgedDuration())}"
         };
+
 
         if (SelectedMarkerIds.Count >= 1)
         {
@@ -3632,14 +4242,9 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
                 _selectionPreviewCts = null;
             }
 
-            if (_previewClockTimer is not null)
-            {
-                _previewClockTimer.Stop();
-                _previewClockTimer.Tick -= OnPreviewClockTick;
-                _previewClockTimer = null;
-            }
-
-            DisposePreviewLayers();
+            CancelXfCacheWork();
+            EndCrossfadeVisuals();
+            ResetXfClipPlayer();
 
             if (_exportCts is not null)
             {
@@ -3657,6 +4262,7 @@ internal sealed partial class MainViewModel : ObservableObject, IDisposable
             }
 
             _player.Dispose();
+            _xfPlayer.Dispose();
         }
 
         _disposed = true;

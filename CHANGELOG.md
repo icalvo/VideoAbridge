@@ -17,10 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Playhead movement uses sticky modes: `5`–`9` select Marker / Cut / 1 frame / 1s / 10s; Left/Right move (seek-and-pause). Shift+7/8/9 and Shift+Left/Right removed; mode label overlays the timeline pane (`Move: Marker`, etc.).
 - Esc in sidebar duration fields (and version rename) discards the edit and returns focus to the timeline.
 - Edit timeline: `S` is Shift-click (extend selection) under the playhead; `Shift+S` is click (replace selection).
+- Preview Mode crossfades play pre-exported FFmpeg `xfade` clips (same filter as export), cached under LocalAppData when an XF is set or when entering Preview if missing. Kept-run preloads the next XF clip; dual LibVLC `VideoView` surfaces toggle Visibility at XF boundaries (source parked on the post-XF frame; XF end only resumes source).
+- Preview Mode: cuts/fades are not click-selectable; when playback is stopped, the cut/XF/fade under the playhead drives the same sidebar UI as a selection.
 
 ### Fixed
 
-- Preview Mode: dual bitmap compositor (two layers with per-frame opacities) drives crossfades and hard cuts—no HWND seek across the deleted gap—so dissolves scrub/play without flashing the cut frame; blackout/crossfade opacities update every source frame.
+- Preview Mode: scrub/nudge parks on the outgoing kept tail; post-XF hold avoids cut-frame flash.
 - Timeline pane chrome uses one background: top space is the marker-label band; surplus under the track is the overlay scrollbar band (no darker strips).
 - Edit sidebar selection frames no longer flicker when the selection changes: previous frames stay until the new ones are ready, then replace in one update.
 

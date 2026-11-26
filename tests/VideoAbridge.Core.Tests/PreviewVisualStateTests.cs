@@ -71,4 +71,46 @@ public class PreviewVisualStateTests
         atEnd.InCrossfade.Should().BeFalse();
         atEnd.JumpPrimaryTo.Should().Be(TimeSpan.FromSeconds(22));
     }
+
+    [Fact]
+    public void TryGetCrossfadePrefetchWithinLeadReturnsIncomingStart()
+    {
+        var (plan, _) = CrossfadePlan();
+        // soloEnd = 10 - 2 = 8; at t=7.2 with 1s lead → prefetch
+        var ok = PreviewVisualState.TryGetCrossfadePrefetch(
+            plan,
+            TimeSpan.FromSeconds(7.2),
+            TimeSpan.FromSeconds(1),
+            out var incoming,
+            out var until);
+        ok.Should().BeTrue();
+        incoming.Should().Be(TimeSpan.FromSeconds(20));
+        until.TotalSeconds.Should().BeApproximately(0.8, 1e-6);
+    }
+
+    [Fact]
+    public void TryGetCrossfadePrefetchFarFromXfReturnsFalse()
+    {
+        var (plan, _) = CrossfadePlan();
+        var ok = PreviewVisualState.TryGetCrossfadePrefetch(
+            plan,
+            TimeSpan.FromSeconds(3),
+            TimeSpan.FromSeconds(1),
+            out _,
+            out _);
+        ok.Should().BeFalse();
+    }
+
+    [Fact]
+    public void TryGetCrossfadePrefetchHardCutReturnsFalse()
+    {
+        var (plan, _) = HardCutPlan();
+        var ok = PreviewVisualState.TryGetCrossfadePrefetch(
+            plan,
+            TimeSpan.FromSeconds(9.5),
+            TimeSpan.FromSeconds(1),
+            out _,
+            out _);
+        ok.Should().BeFalse();
+    }
 }

@@ -100,6 +100,13 @@ public partial class MainWindow : Window, IDisposable
         };
         Timeline.FadeInClicked += (_, _) => FocusFadeTextBox(StartFadeTextBox);
         Timeline.FadeOutClicked += (_, _) => FocusFadeTextBox(EndFadeTextBox);
+        _viewModel.PreviewEdgeFadeFocusRequested += (_, kind) =>
+        {
+            if (kind == ExteriorOverlayKind.FadeIn)
+                FocusFadeTextBox(StartFadeTextBox);
+            else
+                FocusFadeTextBox(EndFadeTextBox);
+        };
         Timeline.TimelineViewChanged += (_, _) =>
             _viewModel.ReportTimelineVisibleStart(Timeline.GetVisibleStartSeconds());
 
@@ -133,6 +140,23 @@ public partial class MainWindow : Window, IDisposable
                 // Ignore detach failures during shutdown.
             }
 
+            try
+            {
+                XfVideoView.MediaPlayer = null;
+            }
+            catch (ObjectDisposedException)
+            {
+                // Ignore detach failures during shutdown.
+            }
+            catch (InvalidOperationException)
+            {
+                // Ignore detach failures during shutdown.
+            }
+            catch (COMException)
+            {
+                // Ignore detach failures during shutdown.
+            }
+
             Dispose();
         };
 
@@ -146,6 +170,7 @@ public partial class MainWindow : Window, IDisposable
         Loaded += async (_, _) =>
         {
             VideoView.MediaPlayer ??= _viewModel.Player.MediaPlayer;
+            XfVideoView.MediaPlayer ??= _viewModel.XfPlayer.MediaPlayer;
             ReportWindowPlacementToCache();
 
             var path = TryGetVideoPathFromArgs(Environment.GetCommandLineArgs());
@@ -810,8 +835,7 @@ public partial class MainWindow : Window, IDisposable
         if (!_previewChromeVisible)
         {
             _previewChromeVisible = true;
-            PlayPauseOverlayButton.Opacity = 1;
-            PlayPauseOverlayButton.IsHitTestVisible = true;
+            SetPlayPauseOverlayChrome(visible: true);
         }
 
         _previewChromeHideTimer.Stop();
@@ -825,8 +849,16 @@ public partial class MainWindow : Window, IDisposable
             return;
 
         _previewChromeVisible = false;
-        PlayPauseOverlayButton.Opacity = 0;
-        PlayPauseOverlayButton.IsHitTestVisible = false;
+        SetPlayPauseOverlayChrome(visible: false);
+    }
+
+    private void SetPlayPauseOverlayChrome(bool visible)
+    {
+        var opacity = visible ? 1.0 : 0.0;
+        PlayPauseOverlayButton.Opacity = opacity;
+        PlayPauseOverlayButton.IsHitTestVisible = visible;
+        PlayPauseOverlayButtonXf.Opacity = opacity;
+        PlayPauseOverlayButtonXf.IsHitTestVisible = visible;
     }
 
     internal static string? TryGetVideoPathFromArgs(string[] args)
