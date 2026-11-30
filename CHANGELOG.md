@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Chocolatey publish VirusTotal pre-submit uses `curl` multipart upload so large release zips are accepted (PowerShell `-Form` was rejected as malformed).
+
 ## [2026.11.10] - 2026-11-30
 
 ### Added

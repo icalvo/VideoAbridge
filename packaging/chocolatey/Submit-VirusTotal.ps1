@@ -109,6 +109,60 @@ if (Test-VtAnalysisComplete $existing) {
   return
 }
 
+function Send-VtLargeFileUpload {
+  param(
+    [string] $UploadUrl,
+    [string] $Path,
+    [string] $ApiKey
+  )
+
+  # VirusTotal's one-time upload URL (App Engine) rejects some multipart encodings
+  # that PowerShell -Form / MultipartFormDataContent produce ("Malformed multipart body"),
+  # especially around Content-Disposition filename*. curl's -F form is accepted.
+  $curl = Get-Command -Name curl.exe -ErrorAction SilentlyContinue
+  if (-not $curl) {
+    throw 'curl.exe is required to upload large files to VirusTotal.'
+  }
+
+  $responsePath = Join-Path ([System.IO.Path]::GetTempPath()) ("vt-upload-{0}.json" -f [guid]::NewGuid().ToString('n'))
+  $fileName = [System.IO.Path]::GetFileName($Path)
+  # Quote the path for curl's multipart file source; keep filename ASCII-simple.
+  $form = 'file=@"{0}";filename={1};type=application/octet-stream' -f $Path, $fileName
+  $curlArgs = @(
+    '--silent',
+    '--show-error',
+    '--location',
+    '-X', 'POST',
+    '--url', $UploadUrl,
+    '-H', "x-apikey: $ApiKey",
+    '-F', $form,
+    '--max-time', '1800',
+    '--output', $responsePath,
+    '--write-out', '%{http_code}'
+  )
+
+  try {
+    $httpCode = & $curl.Source @curlArgs
+    if ($LASTEXITCODE -ne 0) {
+      $errBody = if (Test-Path -LiteralPath $responsePath) { Get-Content -LiteralPath $responsePath -Raw } else { '' }
+      throw "curl VirusTotal upload failed (exit $LASTEXITCODE, http $httpCode): $errBody"
+    }
+
+    $body = Get-Content -LiteralPath $responsePath -Raw
+    if ([string]::IsNullOrWhiteSpace($body)) {
+      throw "VirusTotal upload returned an empty body (http $httpCode)."
+    }
+    if ($httpCode -notmatch '^2\d\d$') {
+      throw "VirusTotal upload failed (http $httpCode): $body"
+    }
+
+    return ($body | ConvertFrom-Json)
+  }
+  finally {
+    Remove-Item -LiteralPath $responsePath -Force -ErrorAction SilentlyContinue
+  }
+}
+
 Write-Host 'Requesting VirusTotal large-file upload URL...'
 $uploadUrlResponse = Invoke-RestMethod -Method Get -Uri 'https://www.virustotal.com/api/v3/files/upload_url' -Headers $headers
 $uploadUrl = [string]$uploadUrlResponse.data
@@ -117,10 +171,7 @@ if ([string]::IsNullOrWhiteSpace($uploadUrl)) {
 }
 
 Write-Host "Uploading to VirusTotal ($sizeMb MB)..."
-# -Form uses multipart/form-data; required for both /files and one-time upload URLs.
-$uploadResult = Invoke-RestMethod -Method Post -Uri $uploadUrl -Headers $headers -Form @{
-  file = $fileInfo
-}
+$uploadResult = Send-VtLargeFileUpload -UploadUrl $uploadUrl -Path $ZipPath -ApiKey $ApiKey
 $analysisId = [string]$uploadResult.data.id
 if ([string]::IsNullOrWhiteSpace($analysisId)) {
   throw 'VirusTotal upload did not return an analysis id.'
