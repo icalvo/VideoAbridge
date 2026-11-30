@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2026.11.10] - 2026-11-30
+
 ### Added
 
 - Marker labels: edit-mode timeline shows left-aligned labels in a top band (marker lines stay below it; width capped by the next labeled marker); sidebar field when one marker is selected; Enter focuses it; persisted with the marker cache.
@@ -154,7 +156,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial GitHub Release of VideoAbridge: open a single finished video, mark and delete sections, scene detection, multiple abridged versions, Edit/Preview modes, joins/fades, undo/redo, marker cache, and FFmpeg export.
 - CI release workflow publishing a self-contained Windows x64 build zip.
 
-[Unreleased]: https://github.com/icalvo/VideoAbridge/compare/v2026.11.9...HEAD
+[Unreleased]: https://github.com/icalvo/VideoAbridge/compare/v2026.11.10...HEAD
+[2026.11.10]: https://github.com/icalvo/VideoAbridge/compare/v2026.11.9...v2026.11.10
 [2026.11.9]: https://github.com/icalvo/VideoAbridge/compare/v2026.11.8...v2026.11.9
 [2026.11.8]: https://github.com/icalvo/VideoAbridge/compare/v2026.11.7...v2026.11.8
 [2026.11.7]: https://github.com/icalvo/VideoAbridge/compare/v2026.11.6...v2026.11.7
