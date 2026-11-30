@@ -15,6 +15,6 @@ Canonical docs: README → **Releases**, workflow `.github/workflows/release.yml
    - Drop or rewrite bullets that no longer apply after a redesign in the same Unreleased cycle.
 3. To publish: rename that section to `## [x.y.z] - YYYY-MM-DD`, update compare links at the bottom if needed, and tell the user to push to `main`.
 4. CI reads the latest **versioned** changelog entry; if GitHub Release `v`+version does not exist, it tests, publishes win-x64 zip, and creates the Release. Normal releases do **not** push Chocolatey.
-5. To publish Chocolatey for an existing Release: `workflow_dispatch` with `chocolatey_only_version` (`CHOCOLATEY_API_KEY` secret; sources under `packaging/chocolatey/`).
+5. To publish Chocolatey for an existing Release: `workflow_dispatch` with `chocolatey_only_version` (`CHOCOLATEY_API_KEY` and `VIRUSTOTAL_API_KEY` secrets; sources under `packaging/chocolatey/`). The publish path pre-submits the release zip to VirusTotal so Chocolatey Package Scanner can find results for zips over 200MB.
 
 Do **not** invent alternate triggers (commit labels, manual tags) unless the docs change. Do **not** commit or push the release yourself (see no-git-commit-push rule).

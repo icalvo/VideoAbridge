@@ -119,7 +119,7 @@ Notable changes live in [CHANGELOG.md](CHANGELOG.md) ([Keep a Changelog](https:/
 
 [.github/workflows/release.yml](.github/workflows/release.yml) reads the latest versioned changelog entry; if that GitHub Release does not exist yet, it runs tests, publishes a self-contained `win-x64` build, and creates the Release (`v` + version) with a zip asset. Normal releases do **not** push Chocolatey.
 
-To publish the [Chocolatey](https://community.chocolatey.org/) package `videoabridge` for an existing GitHub Release, run the Release workflow manually (`workflow_dispatch`) and set **chocolatey_only_version** (e.g. `2026.11.8`). That path needs repo secret `CHOCOLATEY_API_KEY`. The first Chocolatey submission is moderated; later versions publish automatically after that.
+To publish the [Chocolatey](https://community.chocolatey.org/) package `videoabridge` for an existing GitHub Release, run the Release workflow manually (`workflow_dispatch`) and set **chocolatey_only_version** (e.g. `2026.11.8`). That path needs repo secrets `CHOCOLATEY_API_KEY` and `VIRUSTOTAL_API_KEY` (the release zip is uploaded to VirusTotal before `choco push` so Package Scanner can reuse the SHA-256 results when the zip is over Chocolatey’s 200MB upload limit). The first Chocolatey submission is moderated; later versions publish automatically after that.
 
 Package sources live under [`packaging/chocolatey/`](packaging/chocolatey/).
 

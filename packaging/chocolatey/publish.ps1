@@ -7,6 +7,9 @@
   Patches placeholders before pack, then restores them:
   - tools/chocolateyInstall.ps1: __CHECKSUM64__
   - videoabridge.nuspec: __ICON_REF__ → v{Version} (jsDelivr pin; no separate CDN publish)
+
+  When -VirusTotalApiKey is set, Submit-VirusTotal.ps1 runs before pack/push so Chocolatey
+  Package Scanner can reuse VirusTotal results for release zips over 200MB.
 #>
 [CmdletBinding()]
 param(
@@ -18,6 +21,8 @@ param(
 
   [Parameter(Mandatory = $true)]
   [string] $ApiKey,
+
+  [string] $VirusTotalApiKey = '',
 
   [string] $PackagingDir = (Split-Path -Parent $MyInvocation.MyCommand.Definition),
 
@@ -50,6 +55,10 @@ $checksum = (Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash.ToLowerI
 $iconRef = "v$Version"
 Write-Host "SHA256 ($ZipPath): $checksum"
 Write-Host "iconUrl jsDelivr ref: $iconRef"
+
+if (-not [string]::IsNullOrWhiteSpace($VirusTotalApiKey)) {
+  & (Join-Path $PackagingDir 'Submit-VirusTotal.ps1') -ZipPath $ZipPath -ApiKey $VirusTotalApiKey
+}
 
 $installOriginal = Get-Content -LiteralPath $installScript -Raw
 $nuspecOriginal = Get-Content -LiteralPath $nuspec -Raw

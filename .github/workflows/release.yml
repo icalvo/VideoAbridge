@@ -178,12 +178,17 @@ jobs:
         shell: pwsh
         env:
           CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+          VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:CHOCOLATEY_API_KEY)) {
             throw 'Repository secret CHOCOLATEY_API_KEY is not set.'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:VIRUSTOTAL_API_KEY)) {
+            throw 'Repository secret VIRUSTOTAL_API_KEY is not set (needed to pre-submit the release zip so Chocolatey Package Scanner can reuse VirusTotal results for files over 200MB).'
           }
 
           & packaging/chocolatey/publish.ps1 `
             -Version '${{ steps.version.outputs.version }}' `
             -ZipPath '${{ steps.choco_zip.outputs.zip }}' `
-            -ApiKey $env:CHOCOLATEY_API_KEY
+            -ApiKey $env:CHOCOLATEY_API_KEY `
+            -VirusTotalApiKey $env:VIRUSTOTAL_API_KEY

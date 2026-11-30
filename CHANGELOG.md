@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Chocolatey publish uploads the release zip to VirusTotal (and waits for analysis) before `choco push`, so Package Scanner can reuse SHA-256 results when the zip exceeds Chocolatey’s 200MB upload limit (`VIRUSTOTAL_API_KEY` secret).
 - Playhead movement uses sticky modes: `5`–`9` select Marker / Cut / 1 frame / 1s / 10s; Left/Right move (seek-and-pause). Shift+7/8/9 and Shift+Left/Right removed; mode label overlays the timeline pane (`Move: Marker`, etc.).
 - Esc in sidebar duration fields (and version rename) discards the edit and returns focus to the timeline.
 - Edit timeline: `S` is Shift-click (extend selection) under the playhead; `Shift+S` is click (replace selection).
