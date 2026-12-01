@@ -13,6 +13,7 @@ internal sealed class VideoPlayerService : IDisposable
     [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "LibVLC Stop/Dispose on the UI thread deadlocks; owned resources are disposed in DisposeOwnedVlcResources via Task.Run.")]
     private Media? _media;
     private EventHandler<EventArgs>? _firstFrameHandler;
+    private long? _parkAfterSeekMs;
     private bool _userPaused;
 
     public VideoPlayerService()
@@ -35,12 +36,14 @@ internal sealed class VideoPlayerService : IDisposable
         MediaPlayer.TimeChanged += OnTimeChanged;
         MediaPlayer.EndReached -= OnEndReached;
         MediaPlayer.EndReached += OnEndReached;
+        _parkAfterSeekMs = null;
         _userPaused = true;
         ShowFirstFrame();
     }
 
     public void Play()
     {
+        _parkAfterSeekMs = null;
         _userPaused = false;
         // After ShowFirstFrame we are paused via SetPause; resume with SetPause(false).
         // Play() alone is unreliable from that state in LibVLC.
@@ -104,6 +107,7 @@ internal sealed class VideoPlayerService : IDisposable
 
     public void Seek(TimeSpan time)
     {
+        _parkAfterSeekMs = null;
         var ms = (long)time.TotalMilliseconds;
         // Setting Time on the UI thread can block forever against LibVLC's callback/UI marshaling.
         _ = Task.Run(() =>
@@ -123,6 +127,43 @@ internal sealed class VideoPlayerService : IDisposable
             catch (COMException)
             {
                 // Ignore seek failures from disposed/replaced media.
+            }
+        });
+    }
+
+    /// <summary>
+    /// Seek while paused and force LibVLC to decode the target frame (set Time alone often leaves
+    /// the last presented frame). Brief muted resume, then pause when the clock reaches
+    /// <paramref name="time"/>.
+    /// </summary>
+    public void SeekAndPark(TimeSpan time)
+    {
+        var ms = (long)time.TotalMilliseconds;
+        _userPaused = true;
+        _parkAfterSeekMs = ms;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                MediaPlayer.Time = ms;
+                // Unpause/Play so the new Time is decoded; OnTimeChanged re-pauses near ms.
+                if (MediaPlayer.WillPlay || MediaPlayer.IsPlaying)
+                    MediaPlayer.SetPause(false);
+                else
+                    MediaPlayer.Play();
+            }
+            catch (ObjectDisposedException)
+            {
+                _parkAfterSeekMs = null;
+            }
+            catch (InvalidOperationException)
+            {
+                _parkAfterSeekMs = null;
+            }
+            catch (COMException)
+            {
+                _parkAfterSeekMs = null;
             }
         });
     }
@@ -200,8 +241,33 @@ internal sealed class VideoPlayerService : IDisposable
         MediaPlayer.Play();
     }
 
-    private void OnTimeChanged(object? sender, MediaPlayerTimeChangedEventArgs e) =>
+    private void OnTimeChanged(object? sender, MediaPlayerTimeChangedEventArgs e)
+    {
+        if (_parkAfterSeekMs is { } parkMs && Math.Abs(e.Time - parkMs) <= 250)
+        {
+            _parkAfterSeekMs = null;
+            try
+            {
+                MediaPlayer.SetPause(true);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Ignore during teardown.
+            }
+            catch (InvalidOperationException)
+            {
+                // Ignore during teardown.
+            }
+            catch (COMException)
+            {
+                // Ignore during teardown.
+            }
+
+            _userPaused = true;
+        }
+
         TimeChanged?.Invoke(this, TimeSpan.FromMilliseconds(e.Time));
+    }
 
     private void OnEndReached(object? sender, EventArgs e) => EndReached?.Invoke(this, EventArgs.Empty);
 
@@ -212,6 +278,7 @@ internal sealed class VideoPlayerService : IDisposable
             if (_firstFrameHandler is not null)
                 _mediaPlayer.Playing -= _firstFrameHandler;
             _firstFrameHandler = null;
+            _parkAfterSeekMs = null;
             _mediaPlayer.TimeChanged -= OnTimeChanged;
             _mediaPlayer.EndReached -= OnEndReached;
         }

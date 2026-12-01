@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2026.12.1] - 2026-12-01
+
+### Changed
+
+- Preview Mode: after a cut, while playing into a kept-run longer than 1s, delay loading the next XF clip until 500ms into that kept-run (or until playback stops).
+
 ### Fixed
 
+- Preview Mode: when entering a cut, keep the source frozen on the pre-cut frame until the XF layer is on top, then force-decode the post-cut frame (deferred 500ms when the cut is longer than 1s).
+- Preview Mode: preloading the next crossfade clip also seeks its first frame so the XF surface is not black when the cut begins.
 - Chocolatey publish VirusTotal pre-submit uses `curl` multipart upload so large release zips are accepted (PowerShell `-Form` was rejected as malformed).
 
 ## [2026.11.10] - 2026-11-30
@@ -160,7 +168,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial GitHub Release of VideoAbridge: open a single finished video, mark and delete sections, scene detection, multiple abridged versions, Edit/Preview modes, joins/fades, undo/redo, marker cache, and FFmpeg export.
 - CI release workflow publishing a self-contained Windows x64 build zip.
 
-[Unreleased]: https://github.com/icalvo/VideoAbridge/compare/v2026.11.10...HEAD
+[Unreleased]: https://github.com/icalvo/VideoAbridge/compare/v2026.12.1...HEAD
+[2026.12.1]: https://github.com/icalvo/VideoAbridge/compare/v2026.11.10...v2026.12.1
 [2026.11.10]: https://github.com/icalvo/VideoAbridge/compare/v2026.11.9...v2026.11.10
 [2026.11.9]: https://github.com/icalvo/VideoAbridge/compare/v2026.11.8...v2026.11.9
 [2026.11.8]: https://github.com/icalvo/VideoAbridge/compare/v2026.11.7...v2026.11.8

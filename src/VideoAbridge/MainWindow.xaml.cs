@@ -45,6 +45,11 @@ public partial class MainWindow : Window, IDisposable
         InitializeComponent();
         DataContext = _viewModel;
 
+        var startupArgs = Environment.GetCommandLineArgs();
+        if (HasSplitPreviewArg(startupArgs))
+            _viewModel.EnableSplitPreview();
+        UpdateSplitPreviewLayout();
+
         _viewModel.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is null or nameof(MainViewModel.HasVideoLoaded))
@@ -57,10 +62,11 @@ public partial class MainWindow : Window, IDisposable
                     Dispatcher.BeginInvoke(FocusTimeline, DispatcherPriority.Loaded);
             }
 
-            if (e.PropertyName is nameof(MainViewModel.IsPreviewMode)
-                && _viewModel.HasVideoLoaded)
+            if (e.PropertyName is nameof(MainViewModel.IsPreviewMode))
             {
-                Dispatcher.BeginInvoke(FocusTimeline, DispatcherPriority.Input);
+                UpdateSplitPreviewLayout();
+                if (_viewModel.HasVideoLoaded)
+                    Dispatcher.BeginInvoke(FocusTimeline, DispatcherPriority.Input);
             }
 
             if (e.PropertyName is null or nameof(MainViewModel.PendingWindowPlacement))
@@ -173,10 +179,30 @@ public partial class MainWindow : Window, IDisposable
             XfVideoView.MediaPlayer ??= _viewModel.XfPlayer.MediaPlayer;
             ReportWindowPlacementToCache();
 
-            var path = TryGetVideoPathFromArgs(Environment.GetCommandLineArgs());
+            var path = TryGetVideoPathFromArgs(startupArgs);
             if (path is not null)
                 await _viewModel.OpenVideoPathAsync(path).ConfigureAwait(true);
         };
+    }
+
+    private void UpdateSplitPreviewLayout()
+    {
+        var split = _viewModel.ShowSplitPreviewLayers;
+        PreviewPlayersHost.RowDefinitions.Clear();
+        if (split)
+        {
+            PreviewPlayersHost.RowDefinitions.Add(
+                new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            PreviewPlayersHost.RowDefinitions.Add(
+                new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            Grid.SetRow(VideoView, 0);
+            Grid.SetRow(XfVideoView, 1);
+        }
+        else
+        {
+            Grid.SetRow(VideoView, 0);
+            Grid.SetRow(XfVideoView, 0);
+        }
     }
 
     public IRelayCommand ZoomToAbridgedContentCommand => _zoomToAbridgedContentCommand;
@@ -891,6 +917,11 @@ public partial class MainWindow : Window, IDisposable
 
         return null;
     }
+
+    /// <summary>Undocumented debug switch: stack Preview source + XF VideoViews.</summary>
+    internal static bool HasSplitPreviewArg(string[] args) =>
+        args.Skip(1).Any(static a =>
+            string.Equals(a, "--split-preview", StringComparison.OrdinalIgnoreCase));
 
     public void Dispose()
     {

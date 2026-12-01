@@ -130,19 +130,34 @@ public static class XfPreviewSegment
     }
 
     /// <summary>
-    /// When primary is in a kept solo that has an outgoing crossfade, returns that XF key and the
-    /// post-XF source time (start of the next kept solo) so Preview can preload the clip and park
-    /// the source player before the dissolve begins.
+    /// Long kept solos defer outgoing XF preload this long after solo start while playing.
+    /// </summary>
+    public static readonly TimeSpan PreloadDelayAfterSoloStart = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// Kept solos longer than this defer outgoing XF preload while playing (see
+    /// <see cref="PreloadDelayAfterSoloStart"/>).
+    /// </summary>
+    public static readonly TimeSpan PreloadDelayMinSoloDuration = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// When primary is in a kept solo that has an outgoing crossfade, returns that XF key, the
+    /// post-XF source time (start of the next kept solo), and the solo bounds so Preview can
+    /// preload the clip and park the source player before the dissolve begins.
     /// </summary>
     public static bool TryGetOutgoingXfInSolo(
         ExportPlan plan,
         TimeSpan primarySourceTime,
         out XfPreviewSegmentKey key,
-        out TimeSpan postXfSourceTime)
+        out TimeSpan postXfSourceTime,
+        out TimeSpan soloStart,
+        out TimeSpan soloEnd)
     {
         ArgumentNullException.ThrowIfNull(plan);
         key = default;
         postXfSourceTime = default;
+        soloStart = default;
+        soloEnd = default;
 
         var t = primarySourceTime.TotalSeconds;
         const double eps = PreviewVisualState.FrameEpsilonSeconds;
@@ -161,21 +176,49 @@ public static class XfPreviewSegment
                     : 0;
 
             var clip = plan.Clips[i];
-            var soloStart = clip.Start.TotalSeconds + incomingXf;
-            var soloEnd = clip.End.TotalSeconds - outgoingXf;
-            if (soloEnd < soloStart)
-                soloEnd = soloStart;
+            var soloStartSec = clip.Start.TotalSeconds + incomingXf;
+            var soloEndSec = clip.End.TotalSeconds - outgoingXf;
+            if (soloEndSec < soloStartSec)
+                soloEndSec = soloStartSec;
 
-            if (t < soloStart - eps || t >= soloEnd - eps)
+            if (t < soloStartSec - eps || t >= soloEndSec - eps)
                 continue;
 
             key = KeyFor(clip, plan.Clips[i + 1], join.Crossfade);
             postXfSourceTime = key.IncomingStart + key.Crossfade;
+            soloStart = TimeSpan.FromSeconds(soloStartSec);
+            soloEnd = TimeSpan.FromSeconds(soloEndSec);
             return true;
         }
 
         return false;
     }
+
+    /// <summary>
+    /// While playing into a long kept solo, wait until
+    /// <see cref="PreloadDelayAfterSoloStart"/> before loading the next XF clip (stop cancels the wait).
+    /// </summary>
+    public static bool ShouldDeferOutgoingXfPreload(
+        TimeSpan primarySourceTime,
+        TimeSpan soloStart,
+        TimeSpan soloEnd,
+        bool isPlaying)
+    {
+        if (!isPlaying)
+            return false;
+
+        if (soloEnd - soloStart <= PreloadDelayMinSoloDuration)
+            return false;
+
+        return primarySourceTime - soloStart < PreloadDelayAfterSoloStart;
+    }
+
+    /// <summary>
+    /// Crossfades longer than <see cref="PreloadDelayMinSoloDuration"/> defer the post-cut source
+    /// park by <see cref="PreloadDelayAfterSoloStart"/>.
+    /// </summary>
+    public static bool ShouldDeferPostCutSourcePark(TimeSpan crossfade) =>
+        crossfade > PreloadDelayMinSoloDuration;
 
     /// <summary>Source time where Preview resumes after the dissolve (next kept solo start).</summary>
     public static TimeSpan PostXfSourceTime(XfPreviewSegmentKey key) =>

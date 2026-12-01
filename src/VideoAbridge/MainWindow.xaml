@@ -622,8 +622,9 @@
             </Border>
 
             <Border Grid.Row="0" Grid.Column="1" Background="Black" CornerRadius="2" ClipToBounds="True">
-                <!-- Dual HWND: source or pre-exported XF clip; Visibility toggles at XF boundaries (no opacity blend). -->
-                <Grid>
+                <!-- Dual HWND: source or pre-exported XF clip; Visibility toggles at XF boundaries (no opacity blend).
+                     Undocumented split-preview CLI switch stacks the two views vertically in Preview Mode. -->
+                <Grid x:Name="PreviewPlayersHost">
                     <vlc:VideoView x:Name="VideoView"
                                    Visibility="{Binding ShowPreviewSourceLayer, Converter={StaticResource BoolToVis}}">
                         <Grid x:Name="PreviewHost"

@@ -71,14 +71,78 @@ public class XfPreviewSegmentTests
             plan,
             TimeSpan.FromSeconds(4),
             out var key,
-            out var postXf);
+            out var postXf,
+            out var soloStart,
+            out var soloEnd);
         ok.Should().BeTrue();
         key.OutgoingEnd.Should().Be(TimeSpan.FromSeconds(10));
         key.IncomingStart.Should().Be(TimeSpan.FromSeconds(20));
         postXf.Should().Be(TimeSpan.FromSeconds(22));
+        soloStart.Should().Be(TimeSpan.Zero);
+        soloEnd.Should().Be(TimeSpan.FromSeconds(8));
 
-        XfPreviewSegment.TryGetOutgoingXfInSolo(plan, TimeSpan.FromSeconds(9), out _, out _)
+        XfPreviewSegment.TryGetOutgoingXfInSolo(
+                plan,
+                TimeSpan.FromSeconds(9),
+                out _,
+                out _,
+                out _,
+                out _)
             .Should().BeFalse(); // already in XF tail
+    }
+
+    [Fact]
+    public void ShouldDeferOutgoingXfPreloadOnlyWhilePlayingEarlyInLongSolo()
+    {
+        var soloStart = TimeSpan.FromSeconds(2);
+        var longSoloEnd = TimeSpan.FromSeconds(5); // 3s solo
+        var shortSoloEnd = TimeSpan.FromSeconds(2.8); // 0.8s solo
+
+        XfPreviewSegment.ShouldDeferOutgoingXfPreload(
+                soloStart,
+                soloStart,
+                longSoloEnd,
+                isPlaying: true)
+            .Should().BeTrue();
+
+        XfPreviewSegment.ShouldDeferOutgoingXfPreload(
+                soloStart + TimeSpan.FromMilliseconds(499),
+                soloStart,
+                longSoloEnd,
+                isPlaying: true)
+            .Should().BeTrue();
+
+        XfPreviewSegment.ShouldDeferOutgoingXfPreload(
+                soloStart + TimeSpan.FromMilliseconds(500),
+                soloStart,
+                longSoloEnd,
+                isPlaying: true)
+            .Should().BeFalse();
+
+        XfPreviewSegment.ShouldDeferOutgoingXfPreload(
+                soloStart,
+                soloStart,
+                longSoloEnd,
+                isPlaying: false)
+            .Should().BeFalse();
+
+        XfPreviewSegment.ShouldDeferOutgoingXfPreload(
+                soloStart,
+                soloStart,
+                shortSoloEnd,
+                isPlaying: true)
+            .Should().BeFalse();
+    }
+
+    [Fact]
+    public void ShouldDeferPostCutSourceParkOnlyForLongCrossfades()
+    {
+        XfPreviewSegment.ShouldDeferPostCutSourcePark(TimeSpan.FromSeconds(1))
+            .Should().BeFalse();
+        XfPreviewSegment.ShouldDeferPostCutSourcePark(TimeSpan.FromSeconds(1.001))
+            .Should().BeTrue();
+        XfPreviewSegment.ShouldDeferPostCutSourcePark(TimeSpan.FromMilliseconds(500))
+            .Should().BeFalse();
     }
 
     [Fact]
