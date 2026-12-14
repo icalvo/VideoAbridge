@@ -1,6 +1,8 @@
 # VideoAbridge
 
+[![Release](https://img.shields.io/github/v/release/icalvo/VideoAbridge)](https://github.com/icalvo/VideoAbridge/releases)
 [![Chocolatey](https://img.shields.io/chocolatey/v/videoabridge)](https://community.chocolatey.org/packages/videoabridge)
+[![License: MIT](https://img.shields.io/github/license/icalvo/VideoAbridge)](LICENSE)
 
 ![VideoAbridge](docs/readme-screenshot.png)
 
