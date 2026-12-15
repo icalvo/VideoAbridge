@@ -2,6 +2,7 @@
 
 [![Release](https://img.shields.io/github/v/release/icalvo/VideoAbridge)](https://github.com/icalvo/VideoAbridge/releases)
 [![Chocolatey](https://img.shields.io/chocolatey/v/videoabridge)](https://community.chocolatey.org/packages/videoabridge)
+[![Winget](https://img.shields.io/badge/winget-IgnacioCalvo.VideoAbridge-blue)](https://github.com/microsoft/winget-pkgs)
 [![License: MIT](https://img.shields.io/github/license/icalvo/VideoAbridge)](LICENSE)
 
 ![VideoAbridge](docs/readme-screenshot.png)
@@ -110,20 +111,26 @@ If the PNG changes, the pre-push hook asks you to commit it and push again. Skip
 ## Install (Windows)
 
 ```bash
+winget install IgnacioCalvo.VideoAbridge
+```
+
+```bash
 choco install videoabridge
 ```
 
-Requires [Chocolatey](https://chocolatey.org/). The package depends on the Chocolatey `ffmpeg` package.
+Winget depends on [`Gyan.FFmpeg`](https://github.com/microsoft/winget-pkgs/tree/master/manifests/g/Gyan/FFmpeg); Chocolatey depends on the Chocolatey `ffmpeg` package. Both expect `ffmpeg` / `ffprobe` on `PATH`.
 
 ## Releases
 
 Notable changes live in [CHANGELOG.md](CHANGELOG.md) ([Keep a Changelog](https://keepachangelog.com/en/1.1.0/)). While working, append bullets under **Unreleased**. To publish, rename that section to a version (`## [x.y.z] - YYYY-MM-DD`) and push to `main`.
 
-[.github/workflows/release.yml](.github/workflows/release.yml) reads the latest versioned changelog entry; if that GitHub Release does not exist yet, it runs tests, publishes a self-contained `win-x64` build, and creates the Release (`v` + version) with a zip asset. Normal releases do **not** push Chocolatey.
+[.github/workflows/release.yml](.github/workflows/release.yml) reads the latest versioned changelog entry; if that GitHub Release does not exist yet, it runs tests, publishes a self-contained `win-x64` build, and creates the Release (`v` + version) with a zip asset. Normal releases do **not** push Chocolatey or winget.
 
 To publish the [Chocolatey](https://community.chocolatey.org/) package `videoabridge` for an existing GitHub Release, run the Release workflow manually (`workflow_dispatch`) and set **chocolatey_only_version** (e.g. `2026.12.1`). That path needs repo secrets `CHOCOLATEY_API_KEY` and `VIRUSTOTAL_API_KEY` (the release zip is uploaded to VirusTotal before `choco push` so Package Scanner can reuse the SHA-256 results when the zip is over Chocolatey’s 200MB upload limit). Every new version is human-moderated until Chocolatey marks the package trusted; trusted packages auto-approve when automated checks pass.
 
-Package sources live under [`packaging/chocolatey/`](packaging/chocolatey/).
+To submit [winget](https://learn.microsoft.com/windows/package-manager/) package `IgnacioCalvo.VideoAbridge` for an existing GitHub Release, run the same Release workflow manually and set **winget_only_version** (e.g. `2026.12.1`). That path needs repo secret `WINGET_CREATE_GITHUB_TOKEN` (classic GitHub PAT with `public_repo`; WingetCreate opens a PR against `microsoft/winget-pkgs`). You can set both `*_only_version` inputs to the same version in one run. Package moderators review the PR before it appears in `winget search`.
+
+Package sources live under [`packaging/chocolatey/`](packaging/chocolatey/) and [`packaging/winget/`](packaging/winget/).
 
 ## Typical workflow
 

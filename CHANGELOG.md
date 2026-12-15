@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Winget package `IgnacioCalvo.VideoAbridge` (portable zip from the GitHub Release; depends on `Gyan.FFmpeg`); submit separately via Release `workflow_dispatch` **winget_only_version** (`WINGET_CREATE_GITHUB_TOKEN`).
+
 ## [2026.12.1] - 2026-12-01
 
 ### Changed

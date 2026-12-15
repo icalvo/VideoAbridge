@@ -14,7 +14,8 @@ Canonical docs: README → **Releases**, workflow `.github/workflows/release.yml
    - Use **Fixed** / **Changed** only for issues or behavior that already shipped in the latest versioned release (or for Unreleased items that are themselves corrections to already-documented Unreleased behavior when merging would be misleading).
    - Drop or rewrite bullets that no longer apply after a redesign in the same Unreleased cycle.
 3. To publish: rename that section to `## [x.y.z] - YYYY-MM-DD`, update compare links at the bottom if needed, and tell the user to push to `main`.
-4. CI reads the latest **versioned** changelog entry; if GitHub Release `v`+version does not exist, it tests, publishes win-x64 zip, and creates the Release. Normal releases do **not** push Chocolatey.
+4. CI reads the latest **versioned** changelog entry; if GitHub Release `v`+version does not exist, it tests, publishes win-x64 zip, and creates the Release. Normal releases do **not** push Chocolatey or winget.
 5. To publish Chocolatey for an existing Release: `workflow_dispatch` with `chocolatey_only_version` (`CHOCOLATEY_API_KEY` and `VIRUSTOTAL_API_KEY` secrets; sources under `packaging/chocolatey/`). The publish path pre-submits the release zip to VirusTotal so Chocolatey Package Scanner can find results for zips over 200MB.
+6. To submit winget for an existing Release: `workflow_dispatch` with `winget_only_version` (`WINGET_CREATE_GITHUB_TOKEN` classic PAT with `public_repo`; sources under `packaging/winget/`). WingetCreate opens a PR to `microsoft/winget-pkgs` (`IgnacioCalvo.VideoAbridge`). Both `*_only_version` inputs may be set to the same version in one run.
 
 Do **not** invent alternate triggers (commit labels, manual tags) unless the docs change. Do **not** commit or push the release yourself (see no-git-commit-push rule).
